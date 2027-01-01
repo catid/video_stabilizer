@@ -58,10 +58,11 @@ We tracked the central 1216×656 input crop and the actual rendered output indep
 
 ### Reproduce the clip scores
 
-Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository contains only the side-by-side encodes. Build the [pipe example](README.md#try-it-on-a-video) and the AVX-512 replay target below. Scoring needs FFmpeg with ffprobe, NumPy and OpenCV for Python. These are optional analysis tools. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and OpenCV 4.12.
+Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository contains only the side-by-side encodes. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Scoring needs FFmpeg with ffprobe, NumPy and OpenCV for Python. These are optional analysis tools. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and OpenCV 4.12.
 
 ```sh
-taskset -c 20 python3 -B bench/scripts/score_clips.py shaky_drone_720p.mp4 build-avx512/replay build/stabilize_pipe results
+c++ -std=c++20 -O3 -I. examples/stabilize_pipe.cpp build-avx512/libvstab_core.a -o build-avx512/stabilize_pipe
+taskset -c 20 python3 -B bench/scripts/score_clips.py shaky_drone_720p.mp4 build-avx512/replay build-avx512/stabilize_pipe results
 ```
 
 ## Reproduce the timings
