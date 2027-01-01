@@ -28,7 +28,7 @@ For pair relaxation, use `SmootherMode::Default` with zero sigma. A positive sig
 
 ## CPU builds
 
-The default C++17 build creates `vstab_core` and `vstab`. All of the following options default to `OFF`.
+The default C++17 build creates `vstab_core` and `vstab`. Leave `BUILD_TESTING` enabled to run the seven regression suites with `ctest --output-on-failure` from the build directory. All of the following options default to `OFF`.
 
 | Option | Purpose |
 |---|---|
@@ -42,10 +42,10 @@ Add `-DCMAKE_CXX_FLAGS=-march=x86-64-v3` for AVX2, `-DCMAKE_CXX_FLAGS="-march=x8
 
 ## Android and iOS
 
-For Android, set `ANDROID_NDK_HOME` and use the [NDK toolchain](https://developer.android.com/ndk/guides/cmake).
+Use the [NDK toolchain](https://developer.android.com/ndk/guides/cmake). Replace `/path/to/android-ndk` with the root of your NDK installation.
 
 ```sh
-cmake -S . -B build-android -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+cmake -S . -B build-android -DCMAKE_TOOLCHAIN_FILE="/path/to/android-ndk/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-android --target vstab_core
 ```
@@ -74,6 +74,10 @@ Construct `vstab::gpu::Pipeline(width, height, format, stream)` for robust smoot
 
 Call `push` per frame and `flush` until false. Consume on the same stream or synchronize via a recorded CUDA event. Synchronize before destroying the pipeline or freeing device buffers. For [Jetson NvBufSurface](https://docs.nvidia.com/jetson/archives/r35.2.1/ApiReference/group__ds__aaa.html), synchronize producer fences and pass pitch-linear device pointers. Copy block-linear or CUDA array surfaces into reusable pitch-linear planes when needed.
 
+## Run the browser demo locally
+
+From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open `http://127.0.0.1:8000/` on the same machine. For a phone or another device, use HTTPS for camera access. The [hosted demo](https://purrfec.com/vstab/) is ready to use.
+
 ## Freestanding WebAssembly
 
 The build needs Clang 20, `wasm-ld`, WASI libc, libc++ headers and compiler builtins. On systems with the corresponding Debian packages, unpack them locally.
@@ -81,15 +85,15 @@ The build needs Clang 20, `wasm-ld`, WASI libc, libc++ headers and compiler buil
 ```sh
 mkdir -p ../deps
 (cd ../deps && apt-get download lld-20 wasi-libc libc++-18-dev-wasm32 libc++abi-18-dev-wasm32 libclang-rt-18-dev-wasm32 && \
- for f in *.deb; do dpkg-deb -x "$f" sys; done)
-export SYS="$PWD/../deps/sys/usr"
+ find . -maxdepth 1 -name '*.deb' -exec dpkg-deb -x {} sys \;)
+unset SYS TEST_CORE PROFILE
 bash bench/wasm.sh ../vstab.wasm
 TEST_CORE=1 bash bench/wasm.sh ../test-core.wasm
 node -e 'const m=new WebAssembly.Module(require("fs").readFileSync("../test-core.wasm")); console.log(new WebAssembly.Instance(m).exports.testCore())'
 ```
 
-`testCore()` returns zero on success. The regular module and the [browser demo module](../web/vstab.wasm) have zero imports. To rebuild the demo with the same sysroot, run `bash web/build.sh` from the project root. Building and running with `PROFILE=1` adds a single microsecond clock import, `env.now`.
+`testCore()` returns zero on success. Both build scripts use `../deps/sys/usr` by default. Set `SYS` to use a different sysroot. Run `bash web/build.sh` to rebuild the demo. The regular module and the demo module have zero imports. For stage timings, set `PROFILE=1` for both `bench/wasm.sh` and `node bench/wasm.mjs`. The instrumented benchmark imports `env.now`, a microsecond clock.
 
-- `setup(w, h, format, robust)` returns the input offset. Use format 0–4 in enum order, tightly packed planes and Y followed by UV for NV12. Pass 1 for robust smoothing.
+- `setup(w, h, format, robust)` returns the input offset. Use 0 for Gray8, 1 for BGR24, 2 for BGRA32, 3 for RGBA32 or 4 for NV12. Pack each plane tightly and put Y before UV for NV12. Pass 1 for robust smoothing.
 - `step(0)` pushes and `step(1)` flushes. Return values 0, 1 and 2 mean no frame, output without valid motion and output with valid motion.
 - `output()` returns the cropped image offset. `params()` points to eight doubles giving the measurement and correction in `A, B, TX, TY` order. Refresh typed-array views after calls that may grow memory.

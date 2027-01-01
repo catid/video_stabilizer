@@ -1,6 +1,6 @@
 # Integrate the CPU stabilizer
 
-The CPU build needs only CMake and a C++17 compiler. CUDA and the media frameworks below are optional.
+The CPU build needs CMake 3.18 or newer and a C++17 compiler. CUDA and the media frameworks below are optional.
 
 ```sh
 cmake -S . -B build -DBUILD_SHARED_LIBS=ON
@@ -11,13 +11,24 @@ PKG_CONFIG_PATH=/tmp/vstab/lib/pkgconfig pkg-config --cflags --libs vstab
 
 Configure the consumer with `-DCMAKE_PREFIX_PATH=/tmp/vstab`. Use `find_package(vstab CONFIG REQUIRED)` and `target_link_libraries(app PRIVATE vstab::vstab)`. Omit the shared option for an archive. C99 applications include `<vstab.h>` and use `vstab_create`, `vstab_step` and `vstab_destroy` on packed frames.
 
-The [C99 interface](../vstab.h) takes fixed dimensions of 66–8192 pixels per axis, both even for NV12. Pass a packed frame and its byte count to `vstab_step`, then pass `NULL, 0` for the input and length to drain. Supply a pointer for the output and eight doubles for motion on every call.
+## How do I drain a C99 stream?
 
-A result of 1 or 2 gives a borrowed image until the next call, with valid motion only for 2. Zero means there is no output. On −1 discard the stream, and after draining create a fresh stream for the next sequence.
+The [C99 interface](../vstab.h) accepts fixed dimensions of 66–8192 pixels per axis. NV12 requires even dimensions and tightly packed Y followed by UV. Use one caller per stream. Check `vstab_create` for a null result.
+
+Pass one frame and its exact byte count to `vstab_step`. Supply an output pointer and eight doubles on every call. At end of input keep calling with `NULL, 0` until you get zero or an error. Call `vstab_destroy` when done and create a new stream for another sequence.
+
+| Result | Action |
+| ---: | --- |
+| −1 | Discard the stream and release it with `vstab_destroy`. |
+| 0 | There is no output. During draining this marks the end. |
+| 1 | Consume the image. Motion is unavailable, as on the first frame. |
+| 2 | Consume the image and its motion estimate. |
+
+The output is a borrowed packed image, 64 pixels smaller on each axis. Copy it before the next call if you need to keep it. The first four doubles are the measurement and the next four are the correction, each in `A, B, TX, TY` order. The transform acts about the image center. The diagonal factor is `1 + A`, so four zeros mean identity.
 
 ## Feeding pitched frames from C++
 
-Keep a stream per camera. These snippets use an application callback `consume` that reads or copies the image before the next call. The default stream delays output by ten frames and crops 32 pixels per edge. A 1280 × 720 input yields 1216 × 656. The first image can have no valid motion estimate.
+Keep a stream per camera. These snippets use an application callback `consume` that reads or copies the image before the next call. The default stream delays output by ten frames and crops 32 pixels per edge. A 1280 × 720 input yields 1216 × 656. The first image has no valid motion estimate. `frame.valid()` checks buffer layout. Before submitting, also check the [stream dimensions and crop](usage.md#frames-and-output-lifetime) and keep the geometry and format fixed.
 
 ```cpp
 #include <vstab/vstab.hpp>
@@ -33,10 +44,10 @@ void finish() {
 }
 ```
 
-**OpenCV** accepts a BGR matrix with row padding. For a `CV_8UC3` matrix named `bgr`, pass the byte step.
+**Packed BGR with row padding** uses a byte pitch of at least three times the width. Here `pixels` points at the first row and `row_bytes` is the distance between row starts.
 
 ```cpp
-submit({bgr.data, bgr.cols, bgr.rows, bgr.step[0], vstab::Format::BGR24});
+submit({pixels, width, height, size_t(row_bytes), vstab::Format::BGR24});
 ```
 
 **FFmpeg** exposes separate plane pointers. For a CPU-backed `AVFrame* f` with even dimensions, use positive strides. Convert negative-stride frames to top-down storage first.

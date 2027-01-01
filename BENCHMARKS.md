@@ -23,14 +23,14 @@ The CPU and WebAssembly rows use one thread except for the explicit four-stream 
 All runs use `RobustLinear`, 10 frames of lookahead and a 32 px crop on every edge. Timings exclude video codecs. Each synthetic driver warms up with 16 frames. The synthetic motion patterns and memory layouts differ, so these rates describe the specific pipelines below.
 
 - **Native CPU** uses GCC 13.3, Release with profiling, and 120 pushes per stream. [The workload](bench/cpu.cpp) shifts a pitched pseudorandom image in two-pixel steps. A Ryzen Threadripper 9980X ran both x86 builds. NVIDIA Grace ran the ARMv8.0-A NEON build.
-- **WebAssembly** runs the same shift pattern on packed input, timing 120 `step(0)` calls in Node 24.8.0 on the 9980X. Copying input into linear memory is outside the timer. Clang 20.1.8 produced a [123,576-byte module](results/wasm_module.csv) (120.7 KiB) with zero imports.
+- **WebAssembly** runs the same shift pattern on packed input, timing 120 `step(0)` calls in Node 24.8.0 on the 9980X. Copying input into linear memory is outside the timer. The [measurement record](results/wasm_module.csv) identifies the exact module by size and digest. See [WebAssembly builds](#webassembly) for sizes and exports.
 - **Opt-in CUDA** uses CUDA 13.5 on one idle RTX PRO 6000 Blackwell Max-Q GPU. [The driver](bench/gpu.cpp) alternates two images shifted by two pixels and times 240 pushes with CUDA events on one stream. The PCIe path includes pinned host input, upload, processing and cropped output download. The resident path times device work. Motion and pixel checks run outside the timers.
 
 ## CPU stages
 
 ![CPU time per frame split by processing stage](docs/charts/vstab_stage_breakdown.png)
 
-Each bar uses the run with the median total time. The pyramid and feature timers share downsampling work on alternating frames, so the figure adds `pyramid_us` and `key_us`. The next stages are FFT-based phase correlation, sparse KLT refinement and warp. **Other** is the measured total minus these four groups, including input copies and smoothing. In the four-stream CSV rows, stage times average over individual workers and include scheduling delays. They cannot be summed to obtain the reciprocal aggregate rate.
+Each bar uses the run with the median total time. The pyramid and feature timers share downsampling work on alternating frames, so the figure adds `pyramid_us` and `key_us`. The next stages are FFT correlation, sparse KLT refinement and warp. **Other** is the measured total minus these four groups, including input copies and smoothing. In the four-stream CSV rows, stage times average over individual workers and include scheduling delays. They cannot be summed to obtain the reciprocal aggregate rate.
 
 ## Real video
 
@@ -68,10 +68,10 @@ VSTAB_FORMAT=nv12 bash bench/replay.sh build/replay build/sample 1
 
 ### Reproduce the clip scores
 
-Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository includes the comparison encodes and a [165-frame 854×480 browser sample](web/LICENSE_SAMPLE.txt). The 198-frame benchmark input must be supplied separately. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Scoring needs FFmpeg with ffprobe, NumPy and OpenCV for Python. These are optional analysis tools. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and OpenCV 4.12.
+Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository includes the comparison encodes and a [165-frame 854×480 browser sample](web/LICENSE_SAMPLE.txt). The 198-frame benchmark input must be supplied separately. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Only the independent scoring script needs FFmpeg with ffprobe, NumPy and the Python `cv2` module. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and `cv2` 4.12.
 
 ```sh
-c++ -std=c++20 -O3 -I. examples/stabilize_pipe.cpp build-avx512/libvstab_core.a -o build-avx512/stabilize_pipe
+c++ -std=c++17 -O3 -I. examples/stabilize_pipe.cpp build-avx512/libvstab_core.a -o build-avx512/stabilize_pipe
 taskset -c 20 python3 -B bench/scripts/score_clips.py shaky_drone_720p.mp4 build-avx512/replay build-avx512/stabilize_pipe results
 ```
 
@@ -108,7 +108,18 @@ done
 
 ### WebAssembly
 
-[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver selects robust smoothing with `setup` argument 1 and restricts the run to the two measured sizes. The timing driver uses the 123,576-byte freestanding module. The separate [browser build](web/build.sh) exports `setupRGBA` and `testCore` and ships as [web/vstab.wasm](web/vstab.wasm) (132,097 bytes, zero imports).
+The timing harness and [browser demo](https://purrfec.com/vstab/) use separate modules. The demo exports `setupRGBA` for adjustable cropping and `testCore` for the embedded regression check. All four artifacts below have zero imports.
+
+| Module | Source of byte count | Bytes | KiB |
+| --- | --- | ---: | ---: |
+| Timing harness | [Measured artifact](results/wasm_module.csv) | 123,576 | 120.7 |
+| Timing harness | Local build with `bench/wasm.sh` | 126,376 | 123.4 |
+| Browser demo | [Bundled module](web/vstab.wasm) | 132,097 | 129.0 |
+| Browser demo | Local build with `web/build.sh` | 134,897 | 131.7 |
+
+The local builds used Ubuntu Clang and LLD 20.1.8, WASI libc from the Ubuntu 24.04 packages and the LLVM 18 libc++ headers and compiler runtime. The recorded FPS applies to the module identified in the measurement CSV. Compare SHA-256 digests when reproducing the timings.
+
+[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver selects robust smoothing with `setup` argument 1 and restricts the run to the two measured sizes.
 
 ```sh
 mkdir -p samples

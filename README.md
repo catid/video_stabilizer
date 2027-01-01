@@ -1,40 +1,55 @@
 # Video Stabilizer
 
-`vstab` smooths handheld shake and uneven pans in a live video stream. The C++17 core runs on the CPU with no external dependencies and makes no steady-state heap allocations.
+Smooth handheld shake and uneven pans while your camera is still running. `vstab` accepts frames directly from a video pipeline. The default smoother looks ten frames ahead and trims 32 pixels from each edge.
 
-![Simulated shake on the left and stabilized output on the right](docs/demo/example_side_by_side.webp)
+**[Try Video Stabilizer in your browser](https://purrfec.com/vstab/)** · [Quick Start](#quick-start) · [Benchmarks](BENCHMARKS.md)
 
-[Watch at 30 FPS (MP4, 2.3 MB)](docs/demo/example_side_by_side.mp4) · [Footage by Ebe Junior, CC0](docs/demo/LICENSE.txt)
+![Drone shot with simulated shake on the left and the same view stabilized on the right](docs/demo/example_side_by_side.webp)
 
-Watch the horizon and the trees beside the road. The left side shows drone footage with simulated shake. The right side shows the same frames after stabilization.
+Watch the horizon and the trees beside the road. The footage is from *Pont Eiffel à Dabou* by Ebe Junior (CC0).
+
+## Why Video Stabilizer?
+
+- **Keep the horizon steady.** On the 198-frame drone test, residual motion fell 79.4% and translation jerk fell 90.7%. No frame exposed a border.
+- **Run on one CPU thread.** A Zen 5 core processed 158 FPS at 4K on synthetic NV12 video, excluding the video codecs.
+- **Reuse memory.** The C++17 core takes pitched frames and makes no steady-state heap allocations.
+- **Ship under BSD-3-Clause.** The CPU core needs no third-party libraries. CUDA is optional.
 
 ## Browser demo
 
-Try the [live browser demo](https://purrfec.com/vstab/) with the bundled [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video, or your camera, and download the stabilized result straight from the page.
+Open the [live demo](https://purrfec.com/vstab/). Choose **Split**, drag the divider to compare views and adjust **Crop border** to trade field of view for room to correct motion.
 
-To run it locally from the repository root, serve `web/` with `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open `http://127.0.0.1:8000/`. The page runs [a freestanding module](web/vstab.wasm) with zero imports; processing stays on your device, and camera access requires HTTPS or localhost.
+- **Download a stabilized video.** Choose **Sample** or **Open video**, then **Download**. Leave the tab open while the clip plays from the start at normal speed.
+- **Record a live camera.** Choose **Camera**, allow access, then click **Record**. Click **Stop & save** to download the stabilized recording.
 
-## Try it on a video
+Processing and recording stay on your device. Browsers with canvas capture and `MediaRecorder` save silent MP4 when supported, with WebM as a fallback. The demo scales the longer edge to at most 854 pixels before cropping. The sample produces 790 × 416 pixels at the default crop. For full-resolution input use the native pipeline below.
 
-Build the library and the [C++20 pipe example](examples/stabilize_pipe.cpp) on Linux or macOS. FFmpeg handles decoding and encoding. The example itself links only the core and the C++ runtime.
+## Quick Start
+
+From the repository root on Linux or macOS, use CMake 3.18 or newer and a C++17 compiler. The default build includes seven regression suites. The test command below uses CMake 3.20 or newer. With 3.18 or 3.19, run `ctest --output-on-failure` inside `build`.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target vstab_core -j 4
-c++ -std=c++20 -O3 -I. examples/stabilize_pipe.cpp build/libvstab_core.a -o build/stabilize_pipe
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+c++ -std=c++17 -O3 -I. examples/stabilize_pipe.cpp build/libvstab_core.a -o build/stabilize_pipe
 ```
 
-This example converts the bundled drone clip to 720p at 50 FPS, trims 32 px per edge during stabilization and produces a silent 1216×656 video.
+The pipe reads and writes packed NV12. FFmpeg handles the codecs in this example. It scales the sample to 1280 × 720 at 50 FPS. Expect a silent 1216 × 656 video with 275 frames.
 
 ```sh
-ffmpeg -v error -i web/sample_shaky.mp4 -vf "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=50" -pix_fmt nv12 -f rawvideo - | build/stabilize_pipe | ffmpeg -v error -f rawvideo -pix_fmt nv12 -s 1216x656 -framerate 50 -i - -c:v libx264 -pix_fmt yuv420p stabilized.mp4
+ffmpeg -v error -i web/sample_shaky.mp4 \
+  -vf "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=50" \
+  -pix_fmt nv12 -f rawvideo - | build/stabilize_pipe | \
+  ffmpeg -v error -f rawvideo -pix_fmt nv12 -s 1216x656 -framerate 50 -i - \
+  -c:v libx264 -pix_fmt yuv420p stabilized.mp4
 ```
 
-For native 1080p, feed packed NV12 to `build/stabilize_pipe 1920 1080` and set the receiving size to `1856x1016`. Keep the frame rates on both ends equal.
+For 1080p input, pass packed NV12 to `build/stabilize_pipe 1920 1080` and use `1856x1016` at the receiving end. Keep the two frame rates equal.
 
 ## Performance
 
-On the 198-frame 720p drone benchmark, one Zen 5 thread processed **720 FPS** at 720p. Residual motion fell **79.4%** and all 198 frames stayed within the source image after cropping. [See how we measured it](BENCHMARKS.md#real-video).
+One Zen 5 thread processed the 720p drone clip at **720 FPS** including startup and draining. The [motion measurements](BENCHMARKS.md#real-video) cover the full 6.6 seconds, including the fade at the end.
 
 ![Throughput in FPS by platform, frame size and format](docs/charts/vstab_throughput_by_arch.png)
 
@@ -53,9 +68,9 @@ Median **NV12 FPS** on synthetic motion, excluding video codecs. CPU and WebAsse
 
 ## Use the stream API
 
-The CPU build requires no external libraries. CUDA and AArch64 SVE2 dispatch are opt-in with `VSTAB_ENABLE_CUDA` and `VSTAB_SVE2`.
+Link `vstab_core` and include `"vstab.hpp"` in the source tree. For an installed package, link `vstab::vstab`. Use `<vstab/vstab.hpp>` for C++ or `<vstab.h>` for C99. The C interface has three functions, `vstab_create`, `vstab_step` and `vstab_destroy`.
 
-In the source tree, link `vstab_core` and include `"vstab.hpp"`. For an [installed package](docs/INTEGRATION.md), link `vstab::vstab` and include `<vstab/vstab.hpp>` for C++ or [`<vstab.h>`](vstab.h) for C99.
+The default build sets `VSTAB_ENABLE_CUDA=OFF`, `VSTAB_SVE2=OFF` and `VSTAB_BENCH=OFF`.
 
 Each stream tracks translation, rotation and scale, then uses ten frames of lookahead to smooth the camera path. Call `flush` to retrieve the tail, even for short clips.
 
@@ -78,4 +93,4 @@ void stabilize(Camera& camera, Consumer consume) {
 
 `push` copies its input. Consume or copy each output before the next `push`, `flush` or `reset`. Supported formats are `Gray8`, `BGR24`, `BGRA32`, `RGBA32` and `NV12`.
 
-[Buffer layout, smoothing and build options](docs/usage.md) · [Android and iOS](docs/usage.md#android-and-ios) · [CUDA](docs/usage.md#cuda-and-jetson) · [WebAssembly](docs/usage.md#freestanding-webassembly) · [C99, Python, Node and pipeline integration](docs/INTEGRATION.md)
+[Usage and build options](docs/usage.md) · [C99, Python and stream integration](docs/INTEGRATION.md) · [BSD-3-Clause license](LICENSE) · [PurrFEC](https://purrfec.com)
