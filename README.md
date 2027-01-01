@@ -71,4 +71,4 @@ void stabilize(Camera& camera, Consumer consume) {
 
 `push` copies its input. Consume or copy each output before the next `push`, `flush` or `reset`. Supported formats are `Gray8`, `BGR24`, `BGRA32`, `RGBA32` and `NV12`.
 
-[Buffer layout, smoothing and build options](docs/usage.md) · [Android and iOS](docs/usage.md#android-and-ios) · [CUDA](docs/usage.md#cuda-and-jetson) · [WebAssembly](docs/usage.md#freestanding-webassembly)
+[Buffer layout, smoothing and build options](docs/usage.md) · [Android and iOS](docs/usage.md#android-and-ios) · [CUDA](docs/usage.md#cuda-and-jetson) · [WebAssembly](docs/usage.md#freestanding-webassembly) · [C99, Python, Node and pipeline integration](docs/INTEGRATION.md)

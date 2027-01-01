@@ -1,0 +1,10 @@
+prefix=@VSTAB_PC_PREFIX@
+libdir=@VSTAB_PC_LIBDIR@
+includedir=@VSTAB_PC_INCLUDEDIR@
+
+Name: vstab
+Description: CPU video stabilization stream
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lvstab @VSTAB_PC_PUBLIC@
+Libs.private: @VSTAB_PC_PRIVATE@
+Cflags: -I${includedir}
