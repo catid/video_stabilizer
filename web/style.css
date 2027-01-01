@@ -30,6 +30,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .logo { width: 34px; height: 34px; color: var(--mint); stroke-width: 2.4 }
 .privacy, footer { font-size: 13px; gap: 7px; color: var(--muted) }
 .privacy svg { width: 16px; color: var(--mint) }
+.header-meta, .footer-links { display: flex; align-items: center; gap: 14px; flex-wrap: wrap }
+.repo-link { font-size: 13px; font-weight: 550; color: var(--text); padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel) }
+.repo-link:hover { border-color: var(--mint); color: var(--mint) }
 .toolbar { margin: 24px 0 16px; gap: 12px }
 .group { padding: 3px; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px }
 button, select, input { font: inherit; cursor: pointer; color: inherit; touch-action: manipulation }
@@ -115,6 +118,9 @@ a { color: inherit; text-decoration: none }
   h1 { font-size: 22px; gap: 6px }
   h1 span { display: none }
   .privacy, footer, .settings, .legend span { font-size: 12px }
+  .header-meta { gap: 8px }
+  .privacy { display: none }
+  .repo-link { font-size: 12px; padding: 4px 9px }
   .toolbar { gap: 6px; margin: 12px 0 }
   .sources { flex: 1 }
   .sources button { flex: auto; padding: 0 5px; font-size: 13px }
