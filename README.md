@@ -2,14 +2,16 @@
 
 `vstab` smooths handheld shake and uneven pans in a live video stream. The C++17 core runs on the CPU with no external dependencies and makes no steady-state heap allocations.
 
-![Original vs Stabilized](docs/demo/example_side_by_side.webp)
+![Simulated shake on the left and stabilized output on the right](docs/demo/example_side_by_side.webp)
 
 [Watch at 30 FPS (MP4, 2.3 MB)](docs/demo/example_side_by_side.mp4) · [Footage by Ebe Junior, CC0](docs/demo/LICENSE.txt)
 
 Watch the horizon and the trees beside the road. The left side shows drone footage with simulated shake. The right side shows the same frames after stabilization.
 
 ## Browser demo
-[Open the demo](web/index.html) from a static server to compare the sample, a local video or your camera in real time. Processing stays on your device. Camera access requires HTTPS or localhost.
+From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open [the demo](http://127.0.0.1:8000/). Try the [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video or your camera.
+
+The browser runs [a freestanding module](web/vstab.wasm) with zero imports. Processing stays on your device. Camera access requires HTTPS or localhost.
 
 ## Try it on a video
 
@@ -21,17 +23,17 @@ cmake --build build --target vstab_core -j 4
 c++ -std=c++20 -O3 -I. examples/stabilize_pipe.cpp build/libvstab_core.a -o build/stabilize_pipe
 ```
 
-This example converts `input.mp4` to 720p at 50 FPS, trims 32 px per edge during stabilization and produces a silent 1216×656 video.
+This example converts the bundled drone clip to 720p at 50 FPS, trims 32 px per edge during stabilization and produces a silent 1216×656 video.
 
 ```sh
-ffmpeg -v error -i input.mp4 -vf "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=50" -pix_fmt nv12 -f rawvideo - | build/stabilize_pipe | ffmpeg -v error -f rawvideo -pix_fmt nv12 -s 1216x656 -framerate 50 -i - -c:v libx264 -pix_fmt yuv420p stabilized.mp4
+ffmpeg -v error -i web/sample_shaky.mp4 -vf "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=50" -pix_fmt nv12 -f rawvideo - | build/stabilize_pipe | ffmpeg -v error -f rawvideo -pix_fmt nv12 -s 1216x656 -framerate 50 -i - -c:v libx264 -pix_fmt yuv420p stabilized.mp4
 ```
 
 For native 1080p, feed packed NV12 to `build/stabilize_pipe 1920 1080` and set the receiving size to `1856x1016`. Keep the frame rates on both ends equal.
 
 ## Performance
 
-On the drone clip, one Zen 5 thread processed **720 FPS** at 720p. Residual motion fell **79.4%** and all 198 frames stayed within the source image after cropping. [See how we measured it](BENCHMARKS.md#real-video).
+On the 198-frame 720p drone benchmark, one Zen 5 thread processed **720 FPS** at 720p. Residual motion fell **79.4%** and all 198 frames stayed within the source image after cropping. [See how we measured it](BENCHMARKS.md#real-video).
 
 ![Throughput in FPS by platform, frame size and format](docs/charts/vstab_throughput_by_arch.png)
 
@@ -50,7 +52,11 @@ Median **NV12 FPS** on synthetic motion, excluding video codecs. CPU and WebAsse
 
 ## Use the stream API
 
-Link `vstab_core` and pass frames in source order. Each stream tracks translation, rotation and scale, then uses ten frames of lookahead to smooth the camera path. Call `flush` to retrieve the tail, even for short clips.
+The CPU build requires no external libraries. CUDA, OpenCV demos and AArch64 SVE2 dispatch are opt-in with `VSTAB_ENABLE_CUDA`, `VSTAB_BUILD_OPENCV_DEMOS` and `VSTAB_SVE2` respectively.
+
+In the source tree, link `vstab_core` and include `"vstab.hpp"`. For an [installed package](docs/INTEGRATION.md), link `vstab::vstab` and include `<vstab/vstab.hpp>` for C++ or [`<vstab.h>`](vstab.h) for C99.
+
+Each stream tracks translation, rotation and scale, then uses ten frames of lookahead to smooth the camera path. Call `flush` to retrieve the tail, even for short clips.
 
 ```cpp
 #include "vstab.hpp"

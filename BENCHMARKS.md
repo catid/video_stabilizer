@@ -20,7 +20,7 @@ Each cell shows **NV12 / BGR24** in FPS, rounded from the median of three runs. 
 
 The CPU and WebAssembly rows use one thread except for the explicit four-stream run. On Grace, **four independent workers shared three physical cores**. They processed 480 frames over a common wall-clock interval, reaching 2.34×–2.74× the single-stream rate. The reciprocal of aggregate FPS describes throughput. It does not measure individual stream latency.
 
-All runs use the core from `75c2be16` with `RobustLinear`, 10 frames of lookahead and a 32 px crop on every edge. Timings exclude video codecs. Each synthetic driver warms up with 16 frames. The synthetic motion patterns and memory layouts differ, so these rates describe the specific pipelines below.
+All runs use `RobustLinear`, 10 frames of lookahead and a 32 px crop on every edge. Timings exclude video codecs. Each synthetic driver warms up with 16 frames. The synthetic motion patterns and memory layouts differ, so these rates describe the specific pipelines below.
 
 - **Native CPU** uses GCC 13.3, Release with profiling, and 120 pushes per stream. [The workload](bench/cpu.cpp) shifts a pitched pseudorandom image in two-pixel steps. A Ryzen Threadripper 9980X ran both x86 builds. NVIDIA Grace ran the ARMv8.0-A NEON build.
 - **WebAssembly** runs the same shift pattern on packed input, timing 120 `step(0)` calls in Node 24.8.0 on the 9980X. Copying input into linear memory is outside the timer. Clang 20.1.8 produced a [123,576-byte module](results/wasm_module.csv) (120.7 KiB) with zero imports.
@@ -36,7 +36,7 @@ Each bar uses the run with the median total time. The pyramid and feature timers
 
 The [demo](docs/demo/example_side_by_side.mp4) uses a continuous drone shot from [Pont Eiffel à Dabou by Ebe Junior](https://commons.wikimedia.org/wiki/File:Pont_Eiffel_%C3%A0_Dabou.webm), released under [CC0](docs/demo/LICENSE.txt). We tested a 6.6-second, 720p30 excerpt with simulated roll and translation. The video comparison shows the first 5.4 seconds before the source fades. The measurements cover the full input.
 
-![Motion before and after stabilization on the drone test, with the applied correction](docs/charts/vstab_stability_quality.png)
+![Input and stabilized motion on the drone test, with the applied correction](docs/charts/vstab_stability_quality.png)
 
 | Metric | Original | Stabilized | Change |
 |---|---:|---:|---:|
@@ -56,9 +56,19 @@ We tracked the central 1216×656 input crop and the actual rendered output indep
 
 [Clip scores, timings and input digest](results/stability_clips.csv) · [Per-frame fits, corrections and crop checks](results/drone_motion.csv)
 
+### Replay the bundled sample
+
+Build `replay` with `-DVSTAB_BENCH=ON` and `-DVSTAB_PROFILE=ON`. From the source root, run the following smoke test with FFmpeg. It scales the browser sample to the driver’s 1280×720 input and writes one row per frame to `build/sample/drone.csv`.
+
+```sh
+cmake -S . -B build -DVSTAB_BENCH=ON -DVSTAB_PROFILE=ON
+cmake --build build --target replay
+VSTAB_FORMAT=nv12 bash bench/replay.sh build/replay build/sample 1
+```
+
 ### Reproduce the clip scores
 
-Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository contains only the side-by-side encodes. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Scoring needs FFmpeg with ffprobe, NumPy and OpenCV for Python. These are optional analysis tools. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and OpenCV 4.12.
+Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository includes the comparison encodes and a [165-frame 854×480 browser sample](web/LICENSE_SAMPLE.txt). The 198-frame benchmark input must be supplied separately. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Scoring needs FFmpeg with ffprobe, NumPy and OpenCV for Python. These are optional analysis tools. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and OpenCV 4.12.
 
 ```sh
 c++ -std=c++20 -O3 -I. examples/stabilize_pipe.cpp build-avx512/libvstab_core.a -o build-avx512/stabilize_pipe
@@ -98,7 +108,7 @@ done
 
 ### WebAssembly
 
-[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver selects robust smoothing with `setup` argument 1 and restricts the run to the two measured sizes. The module itself uses the freestanding build.
+[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver selects robust smoothing with `setup` argument 1 and restricts the run to the two measured sizes. The timing driver uses the 123,576-byte freestanding module. The separate [browser build](web/build.sh) exports `setupRGBA` and `testCore` and ships as [web/vstab.wasm](web/vstab.wasm) (132,097 bytes, zero imports).
 
 ```sh
 mkdir -p samples

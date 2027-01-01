@@ -13,7 +13,7 @@ echo "PATH=$PATH"
 cmake -S . -B "$build"
 grep -Fx 'VSTAB_ENABLE_CUDA:BOOL=OFF' "$build/CMakeCache.txt"
 grep -Fx 'VSTAB_BUILD_OPENCV_DEMOS:BOOL=OFF' "$build/CMakeCache.txt"
-if grep -Ei '^(CMAKE_CUDA_COMPILER|CUDAToolkit|OpenCV_DIR|Eigen3_DIR|Halide_DIR)' "$build/CMakeCache.txt"; then
+if grep -Ei '^(CMAKE_CUDA_COMPILER|CUDAToolkit|[[:alnum:]_]+_DIR:(PATH|UNINITIALIZED)=)' "$build/CMakeCache.txt"; then
     exit 1
 fi
 cmake --build "$build" -j 2
@@ -23,7 +23,11 @@ test -s "$build/libvstab_core.a"
 test ! -e "$build/libvstab_cuda.a"
 (cd "$build" && nm -Cu libvstab.a libvstab_core.a > undefined.txt)
 readelf -d "$build/core_regression" | grep NEEDED | tee "$build/needed.txt"
-if grep -Ei 'halide|opencv|cv::|eigen::|cuda|nvidia|vulkan|libGL[.X]' "$build/undefined.txt" "$build/needed.txt"; then
+# The test executable should depend only on compiler and system runtimes.
+if grep -Ev '\[lib(c|m|pthread|dl|rt|stdc\+\+|gcc_s|c\+\+|c\+\+abi|unwind|atomic)([.-][^]]*)?\]' "$build/needed.txt"; then
+    exit 1
+fi
+if grep -Ei 'opencv|cv::|eigen::|cuda|nvidia|vulkan|libGL[.X]' "$build/undefined.txt" "$build/needed.txt"; then
     exit 1
 fi
 echo "Default CPU-only build passed without a CUDA compiler, toolkit or GPU links."

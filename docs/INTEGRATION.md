@@ -11,6 +11,10 @@ PKG_CONFIG_PATH=/tmp/vstab/lib/pkgconfig pkg-config --cflags --libs vstab
 
 Configure the consumer with `-DCMAKE_PREFIX_PATH=/tmp/vstab`. Use `find_package(vstab CONFIG REQUIRED)` and `target_link_libraries(app PRIVATE vstab::vstab)`. Omit the shared option for an archive. C99 applications include `<vstab.h>` and use `vstab_create`, `vstab_step` and `vstab_destroy` on packed frames.
 
+The [C99 interface](../vstab.h) takes fixed dimensions of 66–8192 pixels per axis, both even for NV12. Pass a packed frame and its byte count to `vstab_step`, then pass `NULL, 0` for the input and length to drain. Supply a pointer for the output and eight doubles for motion on every call.
+
+A result of 1 or 2 gives a borrowed image until the next call, with valid motion only for 2. Zero means there is no output. On −1 discard the stream, and after draining create a fresh stream for the next sequence.
+
 ## Feeding pitched frames from C++
 
 Keep a stream per camera. These snippets use an application callback `consume` that reads or copies the image before the next call. The default stream delays output by ten frames and crops 32 pixels per edge. A 1280 × 720 input yields 1216 × 656. The first image can have no valid motion estimate.

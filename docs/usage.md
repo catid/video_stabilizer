@@ -28,10 +28,11 @@ For pair relaxation, use `SmootherMode::Default` with zero sigma. A positive sig
 
 ## CPU builds
 
-The default C++17 build creates `vstab_core` and `vstab`. Enable features with CMake options as needed.
+The default C++17 build creates `vstab_core` and `vstab`. All of the following options default to `OFF`.
 
 | Option | Purpose |
 |---|---|
+| `-DVSTAB_ENABLE_CUDA=ON` | Build the CUDA pipeline and, with benchmarks enabled, `cuda_bench` |
 | `-DVSTAB_BENCH=ON` | Build the CPU microbenchmark and raw replay tools |
 | `-DVSTAB_PROFILE=ON` | Record cumulative stage times in microseconds |
 | `-DVSTAB_SVE2=ON` | Dispatch the column-maximum kernel on supported Linux or Android AArch64 devices |
@@ -88,7 +89,7 @@ TEST_CORE=1 bash bench/wasm.sh ../test-core.wasm
 node -e 'const m=new WebAssembly.Module(require("fs").readFileSync("../test-core.wasm")); console.log(new WebAssembly.Instance(m).exports.testCore())'
 ```
 
-`testCore()` returns zero on success. The regular module has no imports. Building and running with `PROFILE=1` adds a single microsecond clock import, `env.now`.
+`testCore()` returns zero on success. The regular module and the [browser demo module](../web/vstab.wasm) have zero imports. To rebuild the demo with the same sysroot, run `bash web/build.sh` from the project root. Building and running with `PROFILE=1` adds a single microsecond clock import, `env.now`.
 
 - `setup(w, h, format, robust)` returns the input offset. Use format 0–4 in enum order, tightly packed planes and Y followed by UV for NV12. Pass 1 for robust smoothing.
 - `step(0)` pushes and `step(1)` flushes. Return values 0, 1 and 2 mean no frame, output without valid motion and output with valid motion.

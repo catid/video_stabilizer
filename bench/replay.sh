@@ -10,10 +10,9 @@ echo 'clip,robust,frames,misses,borders,maxbyte,pyramid_us,key_us,phase_us,solve
 if [[ $exe == *cuda_bench ]]; then
     echo 'clip,robust,frames,misses,borders,maxbyte,frames_over_one,sync_pcie_us' >"$out/stages.csv"
 fi
-for pair in safe_first_short_flight:2277 example:10800 road_skip:19667 safe_second_short_flight:6691 test:9203; do
-    name=${pair%:*}
-    n=${pair#*:}
-    ffmpeg -nostdin -loglevel error -threads 1 -filter_threads 1 -i "$name.mp4" -an -pix_fmt "$VSTAB_FORMAT" -threads 1 -f rawvideo - |
-      "$exe" "$mode" "$n" "$name" > "$out/$name.csv" 2>> "$out/stages.csv"
-    tail -1 "$out/stages.csv"
-done
+# The replay drivers take packed 720p frames. The CC0 sample has 165 frames.
+sample="$(dirname "$0")/../web/sample_shaky.mp4"
+ffmpeg -nostdin -loglevel error -threads 1 -filter_threads 1 -i "$sample" -an \
+    -vf scale=1280:720 -pix_fmt "$VSTAB_FORMAT" -threads 1 -f rawvideo - |
+    "$exe" "$mode" 165 drone > "$out/drone.csv" 2>> "$out/stages.csv"
+tail -1 "$out/stages.csv"
