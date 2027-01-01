@@ -1,0 +1,142 @@
+:root {
+  color-scheme: dark;
+  --bg: #0c0e11;
+  --panel: #15181d;
+  --line: #292e35;
+  --text: #f3f5f8;
+  --muted: #a5adb9;
+  --mint: #71efbe;
+  --warm: #ffac76;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, h3 { margin: 0 }
+.wrap { width: min(1248px, 92%); margin: 0 auto }
+header { border-bottom: 1px solid var(--line) }
+header .wrap, h1, .privacy, .toolbar, .group, button, .tag, .transport, #live,
+.metrics, .settings, .controls, .legend, .legend span, footer, h3 {
+  display: flex;
+  align-items: center;
+}
+header .wrap, .settings, .metrics, .controls, #live, footer, h3 { justify-content: space-between }
+header .wrap { height: 72px }
+h1 { font-size: 26px; letter-spacing: -1.1px; gap: 10px }
+h1 span { font-size: 14px; letter-spacing: 0; font-weight: 450; margin-left: 7px; padding-left: 17px; border-left: 1px solid #363b43; color: var(--muted) }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.logo { width: 34px; height: 34px; color: var(--mint); stroke-width: 2.4 }
+.privacy, footer { font-size: 13px; gap: 7px; color: var(--muted) }
+.privacy svg { width: 16px; color: var(--mint) }
+.toolbar { margin: 24px 0 16px; gap: 12px }
+.group { padding: 3px; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px }
+button, select, input { font: inherit; cursor: pointer; color: inherit; touch-action: manipulation }
+button { justify-content: center; gap: 8px; border: 0; padding: 0 14px; border-radius: 7px; height: 36px; background: transparent; font-weight: 550; color: var(--muted) }
+button:hover, a:hover { color: white }
+button:hover { background: #ffffff09 }
+button:disabled { opacity: .45; cursor: default }
+button[aria-pressed=true] { color: var(--text); background: #2a3038 }
+.sources button[aria-pressed=true] { background: #203931; color: var(--mint) }
+.views { margin-left: auto }
+.views button { font-size: 13px }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+#message { color: #ffd6b9; padding: 12px; background: #34281e; border-radius: 8px }
+.player, .settings, .traces { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
+#stage { position: relative; display: flex; gap: 2px; background: #050608; --wipe: 50% }
+#stage canvas { width: calc(50% - 1px); max-height: 58vh; object-fit: contain }
+.tag { position: absolute; top: 14px; left: 14px; background: #0a0d11cf; padding: 6px 11px; gap: 8px; font-size: 13px; font-weight: 550; border-radius: 6px; backdrop-filter: blur(8px) }
+.tag.stable { left: calc(50% + 15px) }
+.raw { --ink: var(--warm) }
+.stable { --ink: var(--mint) }
+.tag::before, .legend span::before { content: ""; background: var(--ink); width: 7px; height: 7px; border-radius: 50% }
+#stage.split canvas { width: 100% }
+.split #stabilized { position: absolute; inset: 0; height: 100%; clip-path: inset(0 0 0 var(--wipe)) }
+.split .tag.stable { left: auto; right: 14px }
+#divider { display: none; pointer-events: none; position: absolute; top: 0; bottom: 0; left: var(--wipe); width: 2px; background: #fff; box-shadow: 0 0 6px #0006 }
+.split #divider { display: block }
+#divider span { position: absolute; top: 50%; transform: translate(-50%,-50%); background: white; color: var(--panel); font-size: 20px; font-weight: 600; line-height: 36px; text-align: center; width: 36px; border-radius: 50% }
+#stage #wipe { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; touch-action: pan-y }
+#stage:has(#wipe:focus-visible) #divider span { box-shadow: 0 0 0 4px #139267 }
+#waiting, #drop { display: grid; place-items: center; position: absolute; inset: 0; background: #11151bf5; color: var(--muted); text-align: center; padding: 12px }
+#drop { position: fixed; border: 2px dashed var(--mint); color: var(--mint); font-size: clamp(16px,3vw,32px); pointer-events: none }
+.transport, #live { padding: 13px 18px; gap: 6px }
+.transport button { padding: 0 9px; font-size: 13px; gap: 3px; color: #d5dce3 }
+#play { color: #10211c; background: var(--mint); width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0; margin-right: 4px }
+#play svg { fill: currentColor; stroke: none; width: 20px; height: 20px }
+#play:hover { background: #abffde }
+input[type=range] { margin: 0; min-width: 0; height: 24px; appearance: none; background: linear-gradient(to right, var(--mint) var(--fill,50%), #3a414b var(--fill,50%)) no-repeat center / 100% 4px }
+input::-webkit-slider-thumb { appearance: none; width: 13px; height: 13px; border-radius: 50%; background: var(--mint) }
+input::-moz-range-thumb { background: var(--mint); border: none; border-radius: 50%; width: 13px; height: 13px }
+#timeline { flex: 1; margin: 0 12px; --fill: 0% }
+.clock { font: 13px var(--mono); color: var(--muted) }
+#elapsed { color: var(--text) }
+.rate { margin-left: 12px; background: var(--bg) }
+.rate button { height: 27px; min-width: 44px }
+#live .tag { position: static; background: transparent }
+#stop { border: 1px solid #454b55 }
+.settings, .traces { margin-top: 14px; padding: 20px 24px }
+.settings { font-weight: 500; color: var(--muted); font-size: 13px }
+.metrics { width: 50%; padding-right: 5% }
+.metrics strong { display: block; color: var(--text); font: 550 clamp(17px, 1.72vw, 23px) var(--mono); letter-spacing: -.6px; margin-top: 7px }
+small { font: 400 13px var(--mono); color: var(--muted); letter-spacing: 0 }
+.controls { width: 50%; border-left: 1px solid var(--line); padding-left: 4%; gap: 8% }
+.controls label { flex: 1 }
+.controls label:last-child { flex: 1.25 }
+#pixels { float: right; color: var(--mint); font-family: var(--mono) }
+select { border-radius: 7px; padding: 6px 9px; border: 1px solid #353b44; background: #1d2127; color: var(--text) }
+#devices { max-width: 26%; height: 40px }
+#mode, #crop { display: block; width: 100%; height: 34px; margin-top: 6px }
+.legend { gap: 18px }
+h2 { font-size: 16px; font-weight: 600; margin-right: auto }
+h2 small { margin-left: 6px; font-size: 12px }
+.legend span { gap: 7px; font-size: 13px; color: #cbd0d9 }
+.legend span::before { width: 16px; height: 3px; border-radius: 2px }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 5%; margin-top: 14px }
+h3 { font-size: 13px; color: var(--muted); font-weight: 500 }
+h3 output { font: 12px var(--mono); color: var(--mint) }
+.charts canvas { display: block; width: 100%; height: 86px; margin-top: 8px }
+footer { margin: 18px 0 24px; flex-wrap: wrap; overflow-wrap: anywhere }
+a { color: inherit; text-decoration: none }
+@media (max-width: 900px) {
+  .toolbar { flex-wrap: wrap }
+  #devices { order: 1; max-width: 100% }
+  .settings { flex-direction: column; gap: 16px }
+  .metrics, .controls { width: 100%; padding: 0; border: 0 }
+  .metrics strong { font-size: 19px }
+  .controls { padding-top: 14px; border-top: 1px solid var(--line) }
+  .views span { display: none }
+  .views button { padding: 0 10px }
+}
+@media (max-width: 660px) {
+  .wrap { width: 94% }
+  header .wrap { height: 54px }
+  h1 { font-size: 22px; gap: 6px }
+  h1 span { display: none }
+  .privacy, footer, .settings, .legend span { font-size: 12px }
+  .toolbar { gap: 6px; margin: 12px 0 }
+  .sources { flex: 1 }
+  .sources button { flex: auto; padding: 0 5px; font-size: 13px }
+  .sources svg { display: none }
+  .views button { padding: 0 7px }
+  #stage { flex-direction: column }
+  #stage canvas { width: 100%; max-height: 32vh }
+  #stage.split canvas { max-height: 56vh }
+  .tag { top: 8px; left: 8px; padding: 4px 8px; font-size: 11px }
+  #stage:not(.split) .tag.stable { top: calc(50% + 9px); left: 8px }
+  .transport { display: grid; grid-template-columns: auto auto auto 1fr auto; gap: 4px; padding: 8px 10px; justify-items: start }
+  #timeline { grid-row: 1; grid-column: 1 / 5; width: 95%; margin: 0 4px }
+  .clock { grid-row: 1; grid-column: 5; font-size: 12px; justify-self: end }
+  .transport button { padding: 0 6px }
+  .rate { margin-left: auto }
+  .rate button { min-width: 36px }
+  .settings, .traces { padding: 14px; margin-top: 10px }
+  .metrics strong { font-size: 16px }
+  small { font-size: 11px }
+  .controls { gap: 5% }
+  .legend { gap: 10px }
+  h2 small { display: none }
+  .charts { grid-template-columns: 1fr; gap: 12px }
+  .charts canvas { height: 65px }
+}

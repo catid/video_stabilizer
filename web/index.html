@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vstab · Real-time video stabilizer</title>
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 11V5h7m12 0h7v6m0 10v6h-7m-12 0H3v-6M7 16h18M12 12l4 4 4-4"/></svg>vstab<span>Video stabilizer</span></h1>
+      <div class="privacy"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>Processed on device</div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="toolbar">
+      <div role="group" aria-label="Video source" class="group sources">
+        <button id="sample" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></svg>Sample</button>
+        <button id="open" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 16V3m-5 5 5-5 5 5"/></svg>Open video</button>
+        <button id="camera" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3z"/></svg>Camera</button>
+      </div>
+      <input id="file" hidden type="file" accept="video/*,.mp4,.webm,.mov">
+      <select id="devices" aria-label="Choose camera" hidden></select>
+      <div role="group" aria-label="Comparison view" class="group views">
+        <button id="pair" aria-pressed="true" aria-label="Side by side" title="Side by side"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="8" height="16" rx="1.5"/><rect x="14" y="4" width="8" height="16" rx="1.5"/></svg><span>Side by side</span></button>
+        <button id="split" aria-pressed="false" aria-label="Split view" title="Split view"><svg viewBox="0 0 24 24"><path d="M12 2v20M8 5H3v14h5m8 0h5V5h-5"/></svg><span>Split</span></button>
+      </div>
+    </div>
+    <p role="status" id="message" hidden></p>
+    <section class="player" aria-label="Video comparison">
+      <div id="stage">
+        <canvas id="original" width="790" height="416" aria-label="Original"></canvas>
+        <canvas id="stabilized" width="790" height="416" aria-label="Stabilized"></canvas>
+        <span class="tag raw">Original</span>
+        <span class="tag stable">Stabilized</span>
+        <div id="divider" aria-hidden="true"><span>‹ ›</span></div>
+        <input id="wipe" aria-label="Split position" type="range" min="0" max="100" value="50" hidden>
+        <div id="waiting" role="status">Loading sample…</div>
+      </div>
+      <div class="transport" id="transport">
+        <button id="play" aria-label="Pause" title="Pause" disabled><svg viewBox="0 0 24 24"><path id="playIcon" d="M6 4h4v16H6zm8 0h4v16h-4z"/></svg></button>
+        <button id="replay" title="Replay" aria-label="Replay"><svg viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1.5 7M4 4v6h6"/></svg></button>
+        <button id="back" title="Previous frame" aria-label="Previous frame"><svg viewBox="0 0 24 24"><path d="M5 5v14m13-1V6L9 12z"/></svg>−1</button>
+        <button id="next" title="Next frame" aria-label="Next frame"><svg viewBox="0 0 24 24"><path d="M19 5v14M6 18V6l9 6z"/></svg>+1</button>
+        <input type="range" id="timeline" min="0" max="1" step="any" value="0" aria-label="Playback position">
+        <span class="clock"><output id="elapsed">0:00</output> / <span id="duration">0:00</span></span>
+        <div class="group rate" role="group" aria-label="Playback speed">
+          <button id="half" aria-pressed="false">0.5×</button><button id="full" aria-pressed="true">1×</button>
+        </div>
+      </div>
+      <div id="live" hidden><span class="stable tag">Live camera</span><button id="stop">Stop camera</button></div>
+    </section>
+    <section class="settings" aria-label="Processing and controls">
+      <div class="metrics">
+        <div>WASM time<strong><output id="time">—</output> <small>ms/f</small></strong></div>
+        <div>Frame rate<strong><output id="fps">—</output> <small>FPS</small></strong></div>
+        <div>Input resolution<strong id="size">—</strong></div>
+      </div>
+      <div class="controls">
+        <label>Smoothing<select id="mode"><option value="1">RobustLinear</option><option value="0">Classic</option></select></label>
+        <label>Crop border <output id="pixels" for="crop">32 px</output><input id="crop" type="range" min="16" max="48" value="32"></label>
+      </div>
+    </section>
+    <section class="traces" aria-label="Motion graphs">
+      <div class="legend">
+        <h2>Motion <small>px/frame</small></h2>
+        <span class="raw">Original</span><span class="stable">Stabilized</span>
+      </div>
+      <div class="charts">
+        <div><h3>Horizontal <output id="dx">—</output></h3><canvas id="x" aria-label="Horizontal motion"></canvas></div>
+        <div><h3>Vertical <output id="dy">—</output></h3><canvas id="y" aria-label="Vertical motion"></canvas></div>
+      </div>
+    </section>
+    <footer><span id="source">Drop a video anywhere · MP4, WebM, MOV</span>
+      <a id="credits" href="./LICENSE_SAMPLE.txt" target="_blank" rel="noopener">Dabou, Côte d’Ivoire · Sample credits ↗</a>
+    </footer>
+    <noscript>Turn on JavaScript to run the video stabilizer.</noscript>
+  </main>
+  <div id="drop" hidden>Drop your video to stabilize it here</div>
+</body>
+</html>

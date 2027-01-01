@@ -8,6 +8,9 @@
 
 Watch the horizon and the trees beside the road. The left side shows drone footage with simulated shake. The right side shows the same frames after stabilization.
 
+## Browser demo
+[Open the demo](web/index.html) from a static server to compare the sample, a local video or your camera in real time. Processing stays on your device. Camera access requires HTTPS or localhost.
+
 ## Try it on a video
 
 Build the library and the [C++20 pipe example](examples/stabilize_pipe.cpp) on Linux or macOS. FFmpeg handles decoding and encoding. The example itself links only the core and the C++ runtime.
