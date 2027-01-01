@@ -12,7 +12,6 @@ Watch the horizon and the trees beside the road. The footage is from *Pont Eiffe
 
 - **Keep the horizon steady.** On the 198-frame drone test, residual motion fell 79.4% and translation jerk fell 90.7%. No frame exposed a border.
 - **Run on one CPU thread.** A Zen 5 core processed 158 FPS at 4K on synthetic NV12 video, excluding the video codecs.
-- **Reuse memory.** The C++17 core takes pitched frames and makes no steady-state heap allocations.
 - **Ship under BSD-3-Clause.** The CPU core needs no third-party libraries. CUDA is optional.
 
 ## Browser demo
@@ -91,6 +90,6 @@ void stabilize(Camera& camera, Consumer consume) {
 }
 ```
 
-`push` copies its input. Consume or copy each output before the next `push`, `flush` or `reset`. Supported formats are `Gray8`, `BGR24`, `BGRA32`, `RGBA32` and `NV12`.
+`push` accepts pitched frames and copies its input into reusable internal buffers, making no steady-state heap allocations after warm-up. Consume or copy each output before the next `push`, `flush` or `reset`. Supported formats are `Gray8`, `BGR24`, `BGRA32`, `RGBA32` and `NV12`.
 
 [Usage and build options](docs/usage.md) · [C99, Python and stream integration](docs/INTEGRATION.md) · [BSD-3-Clause license](LICENSE) · [PurrFEC](https://purrfec.com)
