@@ -9,9 +9,10 @@
 Watch the horizon and the trees beside the road. The left side shows drone footage with simulated shake. The right side shows the same frames after stabilization.
 
 ## Browser demo
-From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open [the demo](http://127.0.0.1:8000/). Try the [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video or your camera.
 
-The browser runs [a freestanding module](web/vstab.wasm) with zero imports. Processing stays on your device. Camera access requires HTTPS or localhost.
+Try the [live browser demo](https://purrfec.com/vstab/) with the bundled [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video, or your camera.
+
+To run it locally from the repository root, serve `web/` with `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open `http://127.0.0.1:8000/`. The page runs [a freestanding module](web/vstab.wasm) with zero imports; processing stays on your device, and camera access requires HTTPS or localhost.
 
 ## Try it on a video
 
