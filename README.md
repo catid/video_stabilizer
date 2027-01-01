@@ -10,7 +10,7 @@ Watch the horizon and the trees beside the road. The left side shows drone foota
 
 ## Browser demo
 
-Try the [live browser demo](https://purrfec.com/vstab/) with the bundled [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video, or your camera.
+Try the [live browser demo](https://purrfec.com/vstab/) with the bundled [CC0 drone clip](web/LICENSE_SAMPLE.txt), a local video, or your camera, and download the stabilized result straight from the page.
 
 To run it locally from the repository root, serve `web/` with `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open `http://127.0.0.1:8000/`. The page runs [a freestanding module](web/vstab.wasm) with zero imports; processing stays on your device, and camera access requires HTTPS or localhost.
 

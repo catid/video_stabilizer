@@ -188,6 +188,13 @@ async function exercise(send, url, secure) {
     const start = await run('framesSeen');
     await until('framesSeen >= ' + (start + 20));
     assert(await run("track.readyState === 'live' && byId('devices').options.length > 0 && checksum('stabilized') !== null"));
+    assert.equal(await run("byId('download').textContent.trim()"), 'Record');
+    await run("click('download')");
+    assert(await run("byId('download').getAttribute('aria-pressed') === 'true' && byId('download').textContent.startsWith('Stop & save') && byId('mode').disabled && byId('crop').disabled"));
+    const recStart = await run('framesSeen');
+    await until('framesSeen >= ' + (recStart + 12));
+    await run("click('download')");
+    await until("byId('download').getAttribute('aria-pressed') === 'false' && !byId('mode').disabled && !byId('crop').disabled");
     console.log('Camera', await run("({frames: framesSeen-" + start + ", resolution: byId('size').textContent, fps: +byId('fps').value})"));
     await run("click('stop')");
     await until("track.readyState === 'ended' && byId('size').textContent === '854×480'");
@@ -244,6 +251,12 @@ async function exercise(send, url, secure) {
     const count = await run('framesSeen');
     await until('framesSeen > ' + (count + 15));
     assert(await run("document.documentElement.scrollWidth <= innerWidth && checksum('original') !== checksum('stabilized')"));
+    assert.equal(await run("byId('download').textContent.trim()"), 'Download');
+    await run("click('download')");
+    await until("/Exporting [1-9]\\d*%/.test(byId('download').textContent) && byId('play').disabled && byId('crop').disabled");
+    assert(await run("document.documentElement.scrollWidth <= innerWidth"));
+    await run("click('download')");
+    await until("byId('download').textContent.trim() === 'Download' && !byId('play').disabled && !byId('crop').disabled");
     if (process.env.SNAPSHOT) {
       const { data } = await call('Page.captureScreenshot');
       writeFileSync(process.env.SNAPSHOT + '.mobile.png', Buffer.from(data, 'base64'));

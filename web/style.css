@@ -44,6 +44,10 @@ button[aria-pressed=true] { color: var(--text); background: #2a3038 }
 .sources button[aria-pressed=true] { background: #203931; color: var(--mint) }
 .views { margin-left: auto }
 .views button { font-size: 13px }
+#download { height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid #2b4e41; background: #172a24; color: var(--mint); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0 }
+#download:hover:not(:disabled) { background: #203931; border-color: var(--mint); color: #abffde }
+#download.recording { background: #34241c; border-color: var(--warm); color: var(--warm) }
+#download.recording:hover:not(:disabled) { background: #422e23; border-color: #ffc59e; color: #ffd6b9 }
 :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
 #message { color: #ffd6b9; padding: 12px; background: #34281e; border-radius: 8px }
 .player, .settings, .traces { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
@@ -121,11 +125,15 @@ a { color: inherit; text-decoration: none }
   .header-meta { gap: 8px }
   .privacy { display: none }
   .repo-link { font-size: 12px; padding: 4px 9px }
-  .toolbar { gap: 6px; margin: 12px 0 }
+  .toolbar { gap: 5px; margin: 12px 0 }
   .sources { flex: 1 }
-  .sources button { flex: auto; padding: 0 5px; font-size: 13px }
+  .sources button { flex: auto; padding: 0 4px; font-size: 12px }
   .sources svg { display: none }
-  .views button { padding: 0 7px }
+  .views button { padding: 0 6px }
+  .views svg { width: 16px; height: 16px }
+  #download { padding: 0 9px; gap: 5px; font-size: 12px }
+  #download svg { width: 15px; height: 15px }
+  #download.recording { flex: 1 0 100% }
   #stage { flex-direction: column }
   #stage canvas { width: 100%; max-height: 32vh }
   #stage.split canvas { max-height: 56vh }
