@@ -18,6 +18,13 @@ void maxRowSVE2(uint16_t*, const uint8_t*, const uint8_t*, int, int);
 #endif
 
 namespace vstab {
+namespace {
+int tileSize(int w, int h) {
+    int tile = 2;
+    for (int t = 4; t <= 20 && w / t >= 16 && h / t >= 7 && (w / t) * (h / t) >= 1000; t += 2)
+        tile = t;
+    return tile;
+}
 void downRow(Gray g, int y, uint8_t* out, uint16_t* tmp) {
     auto a = g.row(2 * y - 2), b = g.row(2 * y - 1), c = g.row(2 * y), d = g.row(2 * y + 1),
          e = g.row(2 * y + 2);
@@ -31,8 +38,31 @@ void downRow(Gray g, int y, uint8_t* out, uint16_t* tmp) {
         out[i] = (t[x - 2] + t[x + 2] + 4 * (t[x - 1] + t[x + 1]) + 6 * t[x]) >> 8;
     }
 }
+template <bool Lanczos> float sample(Gray g, float x, float y) {
+    x = std::min(float(g.w), std::max(-1.f, x));
+    y = std::min(float(g.h), std::max(-1.f, y));
+    int u = int(std::floor(x)), v = int(std::floor(y));
+    float dx = x - u, dy = y - v;
+    if constexpr (!Lanczos) {
+        float a = g.at(u, v), b = g.at(u, v + 1);
+        a += dx * (g.at(u + 1, v) - a);
+        b += dx * (g.at(u + 1, v + 1) - b);
+        return a + dy * (b - a);
+    }
+    float k[4], denom = 0, num = 0;
+    for (int i = 0; i < 4; ++i)
+        k[i] = lanczos(dx + 1 - i);
+    for (int j = 0; j < 4; ++j) {
+        float wy = lanczos(dy + 1 - j);
+        for (int i = 0; i < 4; ++i) {
+            float weight = wy * k[i];
+            num += weight * g.at(u + i - 1, v + j - 1);
+            denom += weight;
+        }
+    }
+    return num / denom;
+}
 
-namespace {
 struct Points {
     std::vector<float> x, y, key, grad, ja, jb;
     void resize(size_t n) {

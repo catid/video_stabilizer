@@ -9,7 +9,6 @@ install(TARGETS vstab EXPORT vstabTargets
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES vstab.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(FILES vstab.hpp smoother.hpp motion.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vstab")
-install(FILES src/path.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vstab/src")
 install(EXPORT vstabTargets NAMESPACE vstab:: DESTINATION "${_pkg}")
 configure_package_config_file(cmake/vstabConfig.cmake.in vstabConfig.cmake INSTALL_DESTINATION "${_pkg}")
 write_basic_package_version_file(vstabConfigVersion.cmake COMPATIBILITY SameMajorVersion)

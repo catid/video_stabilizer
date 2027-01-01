@@ -1,44 +1,47 @@
-#include "alignment.hpp"
+#include "test_helpers.hpp"
+#include <utility>
 
 int main() {
-    cv::setNumThreads(1);
+    using namespace test_util;
     VideoAlignerParams p;
     p.phase_correlate = true;
     SimilarityTransform t;
 
     // Odd optimal DFT sizes used to shift a stationary frame by half a pixel.
-    for (auto size : {cv::Size(45, 27), cv::Size(45, 32), cv::Size(48, 27)}) {
-        VideoAligner aligner;
+    for (auto [width, height] : {std::pair{45, 27}, std::pair{45, 32}, std::pair{48, 27}}) {
+        vstab::Aligner aligner;
         auto one = p;
         one.max_iters = 1;
         one.pyramid_min_width = 100;
-        cv::Mat frame(size, CV_8U);
-        cv::RNG(49).fill(frame, cv::RNG::UNIFORM, 0, 256);
-        CV_Assert(!aligner.AlignNextFrame(frame, t, one));
+        Image frame(width, height, vstab::Format::Gray8);
+        fillRandom(frame, 49);
+        require(!aligner.align(frame.frame(), t, one));
         for (int i = 0; i < 3; ++i) {
-            CV_Assert(aligner.AlignNextFrame(frame, t, one));
-            CV_Assert(t.maxCornerDisplacement(size.width, size.height) < .02);
+            require(aligner.align(frame.frame(), t, one));
+            require(t.maxCornerDisplacement(width, height) < .02);
         }
     }
 
     // Move through one fixed texture. Both keyframe directions must recover
     // the full pan, also after a disabled pair and with an explicitly rejected seed.
-    cv::Mat world(480, 672, CV_8UC3);
-    cv::RNG(71).fill(world, cv::RNG::UNIFORM, 0, 256);
-    cv::GaussianBlur(world, world, {}, 1.4);
-    auto frame = [&](cv::Point offset) {
-        return world(cv::Rect(80-offset.x, 80-offset.y, 512, 320));
+    Image world(672, 480, vstab::Format::BGR24);
+    fillRandom(world, 71);
+    gaussianBlur(world, 1.4);
+    struct Offset {
+        int x, y;
     };
-    VideoAligner aligner;
-    cv::Point prev(-32, 8);
-    CV_Assert(!aligner.AlignNextFrame(frame(prev), t, p));
-    for (cv::Point pos : {cv::Point(32, -8), {-32, 8}, {-28, 5}, {36, -11}, {32, -8}}) {
+    auto frame = [&](Offset offset) { return world.subview(80 - offset.x, 80 - offset.y, 512, 320); };
+    vstab::Aligner aligner;
+    Offset prev{-32, 8};
+    require(!aligner.align(frame(prev), t, p));
+    for (Offset pos : {Offset{32, -8}, {-32, 8}, {-28, 5}, {36, -11}, {32, -8}}) {
         p.phase_correlate = pos.x != -28;
-        if (prev.x == 36) p.phase_correlate_threshold = 2;
-        CV_Assert(aligner.AlignNextFrame(frame(pos), t, p));
+        if (prev.x == 36)
+            p.phase_correlate_threshold = 2;
+        require(aligner.align(frame(pos), t, p));
         t.TX -= pos.x - prev.x;
         t.TY -= pos.y - prev.y;
-        CV_Assert(t.maxCornerDisplacement(512, 320) < .45);
+        require(t.maxCornerDisplacement(512, 320) < .45);
         prev = pos;
     }
 
@@ -47,44 +50,46 @@ int main() {
     VideoAlignerParams full;
     full.phase_correlate = true;
     full.pyramid_min_width = 4096;
-    full.smallest_fraction = .25;
-    cv::Mat tex(180, 320, CV_8U), moved;
-    cv::RNG(193774).fill(tex, cv::RNG::UNIFORM, 0, 256);
-    cv::GaussianBlur(tex, tex, {}, 1.1);
-    for (cv::Point d : {cv::Point(159, 2), cv::Point(-3, -89)}) {
-        cv::warpAffine(tex, moved, cv::Matx23d(1, 0, d.x, 0, 1, d.y), tex.size(),
-                       cv::INTER_NEAREST, cv::BORDER_WRAP);
-        VideoAligner seam;
-        CV_Assert(!seam.AlignNextFrame(tex, t, full));
+    full.smallest_fraction = .25f;
+    Image tex(320, 180, vstab::Format::Gray8);
+    fillRandom(tex, 193774);
+    gaussianBlur(tex, 1.1);
+    for (Offset d : {Offset{159, 2}, {-3, -89}}) {
+        Image moved = shiftWrap(tex, d.x, d.y);
+        vstab::Aligner seam;
+        require(!seam.align(tex.frame(), t, full));
         for (int sign : {1, -1}) {
-            CV_Assert(seam.AlignNextFrame(sign == 1 ? moved : tex, t, full));
+            require(seam.align((sign == 1 ? moved : tex).frame(), t, full));
             t.TX -= sign * d.x;
             t.TY -= sign * d.y;
-            CV_Assert(t.maxCornerDisplacement(tex.cols, tex.rows) < .4);
+            require(t.maxCornerDisplacement(tex.width, tex.height) < .4);
         }
     }
 
     // A uniform moving frame can agree at every gradient maximum of
     // this pattern. The following textured pair must still use a fresh seed.
-    cv::Mat flat(tex.size(), CV_8U, cv::Scalar(113)), pattern(tex.size(), CV_8U);
+    Image flat(tex.width, tex.height, vstab::Format::Gray8, 113);
+    Image pattern(tex.width, tex.height, vstab::Format::Gray8);
     const int wave[] = {0, 1, 0, -1};
-    for (int y = 0; y < tex.rows; ++y)
-        for (int x = 0; x < tex.cols; ++x)
-            pattern.at<uchar>(y, x) = 113 + 39 * wave[x%4] + 35 * wave[y%4];
-    for (bool enabled : {false, true}) for (bool reverse : {false, true}) {
-        VideoAligner cut;
-        full.phase_correlate = enabled;
-        full.smallest_fraction = .8;
-        if (reverse) CV_Assert(!cut.AlignNextFrame(pattern, t, full));
-        for (const auto& img : {flat, pattern, flat, tex}) {
-            CV_Assert(!cut.AlignNextFrame(img, t, full));
-            CV_Assert(t.maxCornerDisplacement(tex.cols, tex.rows) == 0);
+    for (int y = 0; y < tex.height; ++y)
+        for (int x = 0; x < tex.width; ++x)
+            pattern.at(x, y) = uint8_t(113 + 39 * wave[x % 4] + 35 * wave[y % 4]);
+    for (bool enabled : {false, true}) {
+        for (bool reverse : {false, true}) {
+            vstab::Aligner cut;
+            full.phase_correlate = enabled;
+            full.smallest_fraction = .8f;
+            if (reverse)
+                require(!cut.align(pattern.frame(), t, full));
+            for (const Image* img : {&flat, &pattern, &flat, &tex}) {
+                require(!cut.align(img->frame(), t, full));
+                require(t.maxCornerDisplacement(tex.width, tex.height) == 0);
+            }
+            int dx = enabled ? 24 : 2;
+            Image moved = shiftWrap(tex, dx, 0);
+            require(cut.align(moved.frame(), t, full));
+            t.TX -= dx;
+            require(t.maxCornerDisplacement(tex.width, tex.height) < .45);
         }
-        int dx = enabled ? 24 : 2;
-        cv::warpAffine(tex, moved, cv::Matx23d(1, 0, dx, 0, 1, 0), tex.size(),
-                       cv::INTER_NEAREST, cv::BORDER_WRAP);
-        CV_Assert(cut.AlignNextFrame(moved, t, full));
-        t.TX -= dx;
-        CV_Assert(t.maxCornerDisplacement(tex.cols, tex.rows) < .45);
     }
 }

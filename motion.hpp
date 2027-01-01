@@ -1,8 +1,4 @@
 #pragma once
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
-#include <string>
 
 struct Point {
     double x = 0.0, y = 0.0;
@@ -18,20 +14,15 @@ struct SimilarityTransform {
     // Units are in pixels; image operators use center (width/2, height/2).
     double A = 0.0, B = 0.0, TX = 0.0, TY = 0.0;
 
-    std::string toString() const;
     // Rejects nonfinite, overflowing, or near-singular transforms (det <= 1e-12).
     bool isFiniteAndInvertible() const;
     // Throws std::domain_error for invalid input or an unrepresentable inverse.
     SimilarityTransform inverse() const;
 
-    Point warp(Point p) const;
-
     // Warp a point around an explicit center (cx, cy). This treats the
     // similarity transform parameters (A, B, TX, TY) as operating around
     // the provided center of rotation rather than the upper-left origin.
-    // When (cx, cy) = (0, 0) this is identical to the original definition
-    // used by warp(p).
-    Point warp(Point p, double cx, double cy) const;
+    Point warp(Point p, double cx = 0.0, double cy = 0.0) const;
     double maxCornerDisplacement(double width, double height) const;
 
     // "this" = T1, param = T2

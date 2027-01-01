@@ -1,4 +1,5 @@
 #include "src/error.hpp"
+#include "src/path.hpp"
 #include "smoother.hpp"
 #include <algorithm>
 #include <cmath>
@@ -207,13 +208,6 @@ void L1SmootherCenter::reset(double reference_radius, int crop) {
     m_radius = reference_radius;
     m_first = m_next = m_received = 0;
     m_draining = false;
-}
-
-bool L1SmootherCenter::update(const SimilarityTransform& meas, SimilarityTransform& out) {
-    Result result;
-    bool ready = update(meas, true, result);
-    out = result.transform;
-    return ready;
 }
 
 bool L1SmootherCenter::update(const SimilarityTransform& meas, bool valid, Result& out) {

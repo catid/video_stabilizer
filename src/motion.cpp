@@ -1,14 +1,8 @@
 #include "src/error.hpp"
 #include "motion.hpp"
 #include <algorithm>
-#include <sstream>
+#include <cmath>
 #include <stdexcept>
-
-std::string SimilarityTransform::toString() const {
-    std::stringstream ss;
-    ss << "A=" << A << ", B=" << B << ", TX=" << TX << ", TY=" << TY;
-    return ss.str();
-}
 
 bool SimilarityTransform::isFiniteAndInvertible() const {
     const double det = (1 + A) * (1 + A) + B * B;
@@ -77,18 +71,8 @@ SimilarityTransform SimilarityTransform::compose(const SimilarityTransform& w2) 
     return T3;
 }
 
-Point SimilarityTransform::warp(Point p) const {
-    Point W;
-    W.x = (1 + A) * p.x - B * p.y + TX;
-    W.y = B * p.x + (1 + A) * p.y + TY;
-    return W;
-}
-
-// Warp with an explicit center of rotation (cx, cy). The parameters (A, B)
-// represent scale+rotation exactly as in warp(), but the rotation is applied
-// about the point (cx, cy) rather than the origin. After rotation/scale, an
-// additional translation (TX, TY) is applied. When (cx, cy) == (0,0) this is
-// equivalent to warp().
+// Warp with an explicit center of rotation (cx, cy). After rotation/scale
+// about (cx, cy), an additional translation (TX, TY) is applied.
 Point SimilarityTransform::warp(Point p, double cx, double cy) const {
     // Translate to center, apply rotation+scale, translate back, then translate
     // by (TX, TY).

@@ -1,6 +1,7 @@
 #pragma once
 #include "vstab.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #ifdef VSTAB_PROFILE
@@ -26,12 +27,6 @@ struct Timer {
     explicit Timer(double&) {}
 #endif
 };
-inline int tileSize(int w, int h) {
-    int tile = 2;
-    for (int t = 4; t <= 20 && w / t >= 16 && h / t >= 7 && (w / t) * (h / t) >= 1000; t += 2)
-        tile = t;
-    return tile;
-}
 struct Gray {
     const uint8_t* p;
     int w, h;
@@ -39,7 +34,6 @@ struct Gray {
     const uint8_t* row(int y) const { return p + std::clamp(y, 0, h - 1) * pitch; }
     int at(int x, int y) const { return row(y)[std::clamp(x, 0, w - 1)]; }
 };
-void downRow(Gray, int y, uint8_t* out, uint16_t* temp);
 inline float lanczos(float x) {
     float t = x * x, edge = 1 - .25f * t;
     float q = 7.272864375e-06f;
@@ -50,30 +44,6 @@ inline float lanczos(float x) {
     q = -.5561658165f + q * t;
     q = 1 + q * t;
     return (1 - t) * edge * edge * q;
-}
-template <bool Lanczos> inline float sample(Gray g, float x, float y) {
-    x = std::min(float(g.w), std::max(-1.f, x));
-    y = std::min(float(g.h), std::max(-1.f, y));
-    int u = int(std::floor(x)), v = int(std::floor(y));
-    float dx = x - u, dy = y - v;
-    if constexpr (!Lanczos) {
-        float a = g.at(u, v), b = g.at(u, v + 1);
-        a += dx * (g.at(u + 1, v) - a);
-        b += dx * (g.at(u + 1, v + 1) - b);
-        return a + dy * (b - a);
-    }
-    float k[4], denom = 0, num = 0;
-    for (int i = 0; i < 4; ++i)
-        k[i] = lanczos(dx + 1 - i);
-    for (int j = 0; j < 4; ++j) {
-        float wy = lanczos(dy + 1 - j);
-        for (int i = 0; i < 4; ++i) {
-            float weight = wy * k[i];
-            num += weight * g.at(u + i - 1, v + j - 1);
-            denom += weight;
-        }
-    }
-    return num / denom;
 }
 struct Phase {
     struct Plan;

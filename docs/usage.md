@@ -10,7 +10,7 @@ Use one `vstab::Stream` per sequence. Keep the format and geometry fixed and pas
 vstab::Frame frame{y, width, height, yPitch, vstab::Format::NV12, uv, uvPitch};
 ```
 
-The interleaved U and V samples are centered on 2×2 luma blocks. The other supported formats are `Gray8`, `BGR24`, `BGRA32` and `RGBA32`. The optional `VideoStabilizer` wrapper in `stabilizer.hpp` accepts the first three as owning `cv::Mat` buffers.
+The interleaved U and V samples are centered on 2×2 luma blocks. The other supported formats are `Gray8`, `BGR24`, `BGRA32` and `RGBA32`.
 
 - Width must be 32–32766 and height 14–32766. Both must exceed twice `crop_pixels`. The default 32 px per edge takes 1280×720 to 1216×656.
 - The first ten pushes buffer context by default. A successful `push` or `flush` emits an image even when `out.valid` is false, as on frame zero or after a tracking loss. `out.index` gives the source index.
@@ -36,7 +36,6 @@ The default C++17 build creates `vstab_core` and `vstab`. All of the following o
 | `-DVSTAB_BENCH=ON` | Build the CPU microbenchmark and raw replay tools |
 | `-DVSTAB_PROFILE=ON` | Record cumulative stage times in microseconds |
 | `-DVSTAB_SVE2=ON` | Dispatch the column-maximum kernel on supported Linux or Android AArch64 devices |
-| `-DVSTAB_BUILD_OPENCV_DEMOS=ON` | Build the optional OpenCV bridge, tools and seven additional tests |
 | `-DENABLE_SANITIZERS=ON` | Enable address and undefined behavior checks on Linux |
 
 Add `-DCMAKE_CXX_FLAGS=-march=x86-64-v3` for AVX2, `-DCMAKE_CXX_FLAGS="-march=x86-64-v4 -mprefer-vector-width=512"` for AVX-512 or `-DCMAKE_CXX_FLAGS=-march=armv8-a` for baseline NEON. Only run the result on compatible hardware. On Linux, `bash bench/cpu-only.sh` builds and tests the default library and checks the dependencies.

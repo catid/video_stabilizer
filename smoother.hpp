@@ -1,8 +1,22 @@
 #pragma once
 #include "motion.hpp"
-#include "src/path.hpp"
 #include <cstdint>
 #include <vector>
+
+#ifndef VSTAB_PATH_TYPES
+#define VSTAB_PATH_TYPES
+namespace vstab::path {
+struct Vec {
+    double x, y;
+};
+struct Plan {
+    Vec target{};
+    double blend = 0;
+    bool recoil = false;
+    Vec bias{};
+};
+} // namespace vstab::path
+#endif
 
 enum class SmootherMode {
     Default,      // Pair relaxation, or polar Gaussian when sigma > 0.
@@ -24,7 +38,6 @@ public:
     };
     L1SmootherCenter(int lagBehind, int lagAhead, double lambda = 1.0, double gaussian_sigma = 0.0,
                      SmootherMode mode = SmootherMode::Default);
-    bool update(const SimilarityTransform& meas, SimilarityTransform& out);
     bool update(const SimilarityTransform& meas, bool valid, Result& out);
     // Shorten the future window at EOF. No new input until reset().
     bool flush(Result& out);

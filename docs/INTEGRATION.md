@@ -1,6 +1,6 @@
 # Integrate the CPU stabilizer
 
-The CPU build needs CMake and a C++17 compiler. OpenCV, CUDA and the media SDKs below are optional.
+The CPU build needs only CMake and a C++17 compiler. CUDA and the media frameworks below are optional.
 
 ```sh
 cmake -S . -B build -DBUILD_SHARED_LIBS=ON

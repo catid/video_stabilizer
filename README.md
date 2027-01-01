@@ -53,7 +53,7 @@ Median **NV12 FPS** on synthetic motion, excluding video codecs. CPU and WebAsse
 
 ## Use the stream API
 
-The CPU build requires no external libraries. CUDA, OpenCV demos and AArch64 SVE2 dispatch are opt-in with `VSTAB_ENABLE_CUDA`, `VSTAB_BUILD_OPENCV_DEMOS` and `VSTAB_SVE2` respectively.
+The CPU build requires no external libraries. CUDA and AArch64 SVE2 dispatch are opt-in with `VSTAB_ENABLE_CUDA` and `VSTAB_SVE2`.
 
 In the source tree, link `vstab_core` and include `"vstab.hpp"`. For an [installed package](docs/INTEGRATION.md), link `vstab::vstab` and include `<vstab/vstab.hpp>` for C++ or [`<vstab.h>`](vstab.h) for C99.
 

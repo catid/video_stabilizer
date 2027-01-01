@@ -3,6 +3,8 @@
 
 // Translation planner shared by the host stream and the resident CUDA ring.
 // Indices are relative to the emitted pair. All samples belong to one valid run.
+#ifndef VSTAB_PATH_TYPES
+#define VSTAB_PATH_TYPES
 namespace vstab::path {
 struct Vec {
     double x, y;
@@ -13,6 +15,10 @@ struct Plan {
     bool recoil = false;
     Vec bias{};
 };
+} // namespace vstab::path
+#endif
+
+namespace vstab::path {
 #ifdef __CUDACC__
 #define VSTAB_PATH_FN __device__ __forceinline__
 #else

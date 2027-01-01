@@ -12,7 +12,6 @@ build=$(mktemp -d "${TMPDIR:-/tmp}/vstab-cpu.XXXXXXXX")
 echo "PATH=$PATH"
 cmake -S . -B "$build"
 grep -Fx 'VSTAB_ENABLE_CUDA:BOOL=OFF' "$build/CMakeCache.txt"
-grep -Fx 'VSTAB_BUILD_OPENCV_DEMOS:BOOL=OFF' "$build/CMakeCache.txt"
 if grep -Ei '^(CMAKE_CUDA_COMPILER|CUDAToolkit|[[:alnum:]_]+_DIR:(PATH|UNINITIALIZED)=)' "$build/CMakeCache.txt"; then
     exit 1
 fi
@@ -22,8 +21,10 @@ test -s "$build/libvstab.a"
 test -s "$build/libvstab_core.a"
 test ! -e "$build/libvstab_cuda.a"
 (cd "$build" && nm -Cu libvstab.a libvstab_core.a > undefined.txt)
-readelf -d "$build/core_regression" | grep NEEDED | tee "$build/needed.txt"
-# The test executable should depend only on compiler and system runtimes.
+for exe in core smoother gaussian_smoother alignment phase crop stream; do
+    readelf -d "$build/${exe}_regression" | grep NEEDED
+done | tee "$build/needed.txt"
+# The test executables should depend only on compiler and system runtimes.
 if grep -Ev '\[lib(c|m|pthread|dl|rt|stdc\+\+|gcc_s|c\+\+|c\+\+abi|unwind|atomic)([.-][^]]*)?\]' "$build/needed.txt"; then
     exit 1
 fi
