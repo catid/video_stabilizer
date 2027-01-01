@@ -1,0 +1,18 @@
+Footage and processing
+
+Ebe Junior filmed “Pont Eiffel à Dabou.webm” and dedicated it to the public
+domain under CC0 1.0 Universal. The comparison uses the video only.
+
+Source
+https://commons.wikimedia.org/wiki/File:Pont_Eiffel_%C3%A0_Dabou.webm
+
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The 720p input is a 6.6-second excerpt from 26.3 to 32.9 seconds, cropped
+from the 1920×1080 source with simulated roll and horizontal and vertical
+vibration. The prepared input is also dedicated under CC0 1.0 Universal.
+
+Both comparisons show the first 5.4 seconds of this input, with equal
+center crops. The left view shows the simulated shake. The right view
+shows the output of vstab. The WebP dissolves briefly at the loop point.

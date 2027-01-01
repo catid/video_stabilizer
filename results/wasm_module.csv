@@ -1,0 +1,2 @@
+module,bytes,imports,sha256,node,v8
+vstab.wasm,123576,0,42e3c3524d7bb28decc1308c26c15dddb19348fc07bd0cf5040bf8455aa37b4f,v24.8.0,13.6.233.10-node.27

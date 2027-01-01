@@ -1,0 +1,2 @@
+clip,frames,source_fps,klt_pairs,windows,triples,input_klt,input_jerk,stabilized_klt,stabilized_jerk,misses,border_frames,us_1,us_2,us_3,fps,sha256
+drone,198,30,175,165,173,14.713136,36.703029,3.031083,3.418009,20,0,1376.316,1388.7,1475.833,720.098,d07531eb707099bc3435adb3427914413e81d3422b9f53bd94981b90c7965cb8
