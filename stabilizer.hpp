@@ -1,56 +1,45 @@
 #pragma once
-
-#include <Eigen/Dense>
-#include <opencv2/opencv.hpp>
-#include <iostream>
-#include <vector>
-#include <string>
-#include <deque>
-
 #include "alignment.hpp"
-#include "smoother.hpp"
 
-struct VideoStabilizerParams {
-    VideoAlignerParams aligner;
-
-    // Lag: number of frames to delay before smoothing
-    int lag = 10;
-    int smoother_memory = 5;
-    double lambda = 4.0;
-
-    // Enable smoother: if false, just use the aligner
-    bool enable_smoother = true;
-
-    // Crop pixels: if > 0, crop the output image by this amount
-    int crop_pixels = 32;
-
-    // Displacement thresholds for decay and full reset
-    double min_disp = 48.0, max_disp = 64.0;
-    double min_decay = 0.9, max_decay = 0.7;
+struct StabilizedFrame {
+    cv::Mat image;
+    uint64_t source_index = 0;
+    std::optional<double> timestamp_seconds;
+    bool motion_valid = false; // False for initialization and lost matches
+    bool initialized = false;
+    SimilarityTransform correction;
 };
 
 class VideoStabilizer {
 public:
     VideoStabilizer(const VideoStabilizerParams& params = VideoStabilizerParams());
+    virtual ~VideoStabilizer() = default;
     /**
      * Process one frame and return the stabilized frame if available;
      * otherwise return an empty cv::Mat until enough frames have arrived.
      */
     cv::Mat processFrame(const cv::Mat& inputFrame);
 
+    // Owns a copy of each 8-bit gray, BGR or BGRA frame. Size and type
+    // must stay fixed until reset(). All channels are warped together.
+    // Optional timestamps must increase strictly between supplied values.
+    bool processFrame(const cv::Mat&, StabilizedFrame&,
+                      std::optional<double> timestamp_seconds = std::nullopt);
+    // Drain one pending output per call with shorter future context.
+    // After starting the drain, call reset() before accepting new input.
+    cv::Mat flush();
+    bool flush(StabilizedFrame&);
+    void reset();
+    size_t pendingFrames() const { return stream.pending(); }
+    size_t retainedMeasurements() const { return stream.retained(); }
 protected:
+    virtual bool estimateMotion(const cv::Mat&, SimilarityTransform&);
+    virtual void resetEstimator();
     VideoStabilizerParams m_params;
     VideoAligner aligner;
-    int m_frameIndex = 0;
-    int alignFailures = 0;
-    L1SmootherCenter m_l1Smoother;
-
-    // For each frame i, we store a measured transform from frame i-1 to i
-    // (i.e. T_i) once alignment is done.
-    std::deque<SimilarityTransform> m_measurementBuffer;
-
-    // We also keep around all input frames until it's time to pop them
-    std::deque<cv::Mat> m_frameBuffer;
-
-    SimilarityTransform m_accum;
+    uint64_t m_frameIndex = 0;
+private:
+    vstab::Stream stream;
+    static bool estimate(void*, vstab::Frame, SimilarityTransform&);
+    static bool deliver(const vstab::Output&, StabilizedFrame&);
 };

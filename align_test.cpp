@@ -1,3 +1,4 @@
+#include <random>
 #include <iostream>
 #include <vector>
 #include <chrono>
@@ -58,26 +59,26 @@ void TestPyrDown()
     const int width = grayscale_image.cols;
     const int height = grayscale_image.rows;
 
-    auto scale0 = mat_to_halide_buffer_u8(grayscale_image);
-    auto scale1 = Halide::Runtime::Buffer<uint8_t>(width / 2, height / 2);
-    auto scale2 = Halide::Runtime::Buffer<uint8_t>(width / 4, height / 4);
-    auto scale3 = Halide::Runtime::Buffer<uint8_t>(width / 8, height / 8);
-    auto scale4 = Halide::Runtime::Buffer<uint8_t>(width / 16, height / 16);
-    auto scale5 = Halide::Runtime::Buffer<uint8_t>(width / 32, height / 32);
+    auto scale0 = mat_to_buffer_u8(grayscale_image);
+    auto scale1 = Buffer<uint8_t>(width / 2, height / 2);
+    auto scale2 = Buffer<uint8_t>(width / 4, height / 4);
+    auto scale3 = Buffer<uint8_t>(width / 8, height / 8);
+    auto scale4 = Buffer<uint8_t>(width / 16, height / 16);
+    auto scale5 = Buffer<uint8_t>(width / 32, height / 32);
 
     // Gradient buffers
-    auto scale0_gx = Halide::Runtime::Buffer<float>(scale0.width(), scale0.height());
-    auto scale0_gy = Halide::Runtime::Buffer<float>(scale0.width(), scale0.height());
-    auto scale1_gx = Halide::Runtime::Buffer<float>(scale1.width(), scale1.height());
-    auto scale1_gy = Halide::Runtime::Buffer<float>(scale1.width(), scale1.height());
-    auto scale2_gx = Halide::Runtime::Buffer<float>(scale2.width(), scale2.height());
-    auto scale2_gy = Halide::Runtime::Buffer<float>(scale2.width(), scale2.height());
-    auto scale3_gx = Halide::Runtime::Buffer<float>(scale3.width(), scale3.height());
-    auto scale3_gy = Halide::Runtime::Buffer<float>(scale3.width(), scale3.height());
-    auto scale4_gx = Halide::Runtime::Buffer<float>(scale4.width(), scale4.height());
-    auto scale4_gy = Halide::Runtime::Buffer<float>(scale4.width(), scale4.height());
-    auto scale5_gx = Halide::Runtime::Buffer<float>(scale5.width(), scale5.height());
-    auto scale5_gy = Halide::Runtime::Buffer<float>(scale5.width(), scale5.height());
+    auto scale0_gx = Buffer<float>(scale0.width(), scale0.height());
+    auto scale0_gy = Buffer<float>(scale0.width(), scale0.height());
+    auto scale1_gx = Buffer<float>(scale1.width(), scale1.height());
+    auto scale1_gy = Buffer<float>(scale1.width(), scale1.height());
+    auto scale2_gx = Buffer<float>(scale2.width(), scale2.height());
+    auto scale2_gy = Buffer<float>(scale2.width(), scale2.height());
+    auto scale3_gx = Buffer<float>(scale3.width(), scale3.height());
+    auto scale3_gy = Buffer<float>(scale3.width(), scale3.height());
+    auto scale4_gx = Buffer<float>(scale4.width(), scale4.height());
+    auto scale4_gy = Buffer<float>(scale4.width(), scale4.height());
+    auto scale5_gx = Buffer<float>(scale5.width(), scale5.height());
+    auto scale5_gy = Buffer<float>(scale5.width(), scale5.height());
 
     // Create image pyramid
     PyrDown(scale0, scale1);
@@ -86,13 +87,13 @@ void TestPyrDown()
     PyrDown(scale3, scale4);
     PyrDown(scale4, scale5);
 
-    // Convert Halide buffers back to cv::Mat for saving
-    auto out_image0 = halide_buffer_to_mat(scale0);
-    auto out_image1 = halide_buffer_to_mat(scale1);
-    auto out_image2 = halide_buffer_to_mat(scale2);
-    auto out_image3 = halide_buffer_to_mat(scale3);
-    auto out_image4 = halide_buffer_to_mat(scale4);
-    auto out_image5 = halide_buffer_to_mat(scale5);
+    // Convert Image buffers back to cv::Mat for saving
+    auto out_image0 = buffer_to_mat(scale0);
+    auto out_image1 = buffer_to_mat(scale1);
+    auto out_image2 = buffer_to_mat(scale2);
+    auto out_image3 = buffer_to_mat(scale3);
+    auto out_image4 = buffer_to_mat(scale4);
+    auto out_image5 = buffer_to_mat(scale5);
 
     // Save the pyramid images
     cv::imwrite("out_image0.png", out_image0);
@@ -111,26 +112,26 @@ void TestPyrDown()
     GradXY(scale5, scale5_gx, scale5_gy);
 
     // Save gradient images
-    writeFloatMatToImage(halide_buffer_to_mat(scale0_gx), "scale0_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale0_gy), "scale0_gy.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale1_gx), "scale1_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale1_gy), "scale1_gy.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale2_gx), "scale2_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale2_gy), "scale2_gy.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale3_gx), "scale3_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale3_gy), "scale3_gy.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale4_gx), "scale4_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale4_gy), "scale4_gy.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale5_gx), "scale5_gx.png");
-    writeFloatMatToImage(halide_buffer_to_mat(scale5_gy), "scale5_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale0_gx), "scale0_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale0_gy), "scale0_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale1_gx), "scale1_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale1_gy), "scale1_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale2_gx), "scale2_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale2_gy), "scale2_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale3_gx), "scale3_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale3_gy), "scale3_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale4_gx), "scale4_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale4_gy), "scale4_gy.png");
+    writeFloatMatToImage(buffer_to_mat(scale5_gx), "scale5_gx.png");
+    writeFloatMatToImage(buffer_to_mat(scale5_gy), "scale5_gy.png");
 
     // Prepare warp buffers
-    auto warp0 = Halide::Runtime::Buffer<float>(width, height);
-    auto warp1 = Halide::Runtime::Buffer<float>(width / 2, height / 2);
-    auto warp2 = Halide::Runtime::Buffer<float>(width / 4, height / 4);
-    auto warp3 = Halide::Runtime::Buffer<float>(width / 8, height / 8);
-    auto warp4 = Halide::Runtime::Buffer<float>(width / 16, height / 16);
-    auto warp5 = Halide::Runtime::Buffer<float>(width / 32, height / 32);
+    auto warp0 = Buffer<float>(width, height);
+    auto warp1 = Buffer<float>(width / 2, height / 2);
+    auto warp2 = Buffer<float>(width / 4, height / 4);
+    auto warp3 = Buffer<float>(width / 8, height / 8);
+    auto warp4 = Buffer<float>(width / 16, height / 16);
+    auto warp5 = Buffer<float>(width / 32, height / 32);
 
     // Define the similarity transform
     SimilarityTransform transform{0.f, 0.f, 4.f, 4.f};
@@ -153,16 +154,16 @@ void TestPyrDown()
     ImageWarp(scale5, transform_inv, warp5);
 
     // Save warped images
-    writeFloatMatToImage(halide_buffer_to_mat(warp0), "warp0.png");
-    writeFloatMatToImage(halide_buffer_to_mat(warp1), "warp1.png");
-    writeFloatMatToImage(halide_buffer_to_mat(warp2), "warp2.png");
-    writeFloatMatToImage(halide_buffer_to_mat(warp3), "warp3.png");
-    writeFloatMatToImage(halide_buffer_to_mat(warp4), "warp4.png");
-    writeFloatMatToImage(halide_buffer_to_mat(warp5), "warp5.png");
+    writeFloatMatToImage(buffer_to_mat(warp0), "warp0.png");
+    writeFloatMatToImage(buffer_to_mat(warp1), "warp1.png");
+    writeFloatMatToImage(buffer_to_mat(warp2), "warp2.png");
+    writeFloatMatToImage(buffer_to_mat(warp3), "warp3.png");
+    writeFloatMatToImage(buffer_to_mat(warp4), "warp4.png");
+    writeFloatMatToImage(buffer_to_mat(warp5), "warp5.png");
 
     // Verification using phaseCorrelate
     // Store original and warped images in a vector for easy iteration
-    std::vector<std::pair<Halide::Runtime::Buffer<uint8_t>, Halide::Runtime::Buffer<float>>> image_pairs = {
+    std::vector<std::pair<Buffer<uint8_t>, Buffer<float>>> image_pairs = {
         {scale0, warp0},
         {scale1, warp1},
         {scale2, warp2},
@@ -172,9 +173,9 @@ void TestPyrDown()
     };
 
     for (size_t level = 0; level < image_pairs.size(); ++level) {
-        // Convert Halide buffers to cv::Mat
-        cv::Mat original = halide_buffer_to_mat(image_pairs[level].first);
-        cv::Mat warped = halide_buffer_to_mat(image_pairs[level].second);
+        // Convert Image buffers to cv::Mat
+        cv::Mat original = buffer_to_mat(image_pairs[level].first);
+        cv::Mat warped = buffer_to_mat(image_pairs[level].second);
 
         // Ensure both images are of type CV_32F for phaseCorrelate
         cv::Mat original_float, warped_float;
@@ -211,14 +212,14 @@ void TestPyrDown()
     uint64_t t0 = get_time_since_boot_microseconds();
 
     int tile0_size = -1;
-    Halide::Runtime::Buffer<uint16_t> local_max0_x, local_max0_y;
+    Buffer<uint16_t> local_max0_x, local_max0_y;
     if (!GradArgMax(scale0_gx, scale0_gy, tile0_size, local_max0_x, local_max0_y)) {
         std::cerr << "Failed to compute argmax" << std::endl;
         return;
     }
 
     int tile1_size = -1;
-    Halide::Runtime::Buffer<uint16_t> local_max1_x, local_max1_y;
+    Buffer<uint16_t> local_max1_x, local_max1_y;
     if (!GradArgMax(scale1_gx, scale1_gy, tile1_size, local_max1_x, local_max1_y)) {
         std::cerr << "Failed to compute argmax" << std::endl;
         return;
@@ -362,8 +363,8 @@ void TestImageWarpCorrectness()
     cv::Mat synthetic(H, W, CV_8UC1, cv::Scalar(0));
     cv::rectangle(synthetic, cv::Rect(20, 20, 10, 10), cv::Scalar(255), cv::FILLED);
 
-    // 2) Convert to Halide buffer
-    auto synthetic_in = mat_to_halide_buffer_u8(synthetic);
+    // 2) Convert to Image buffer
+    auto synthetic_in = mat_to_buffer_u8(synthetic);
 
     // 3) Pick a transform (pure translation here) for a basic test
     //    If you include rotation (B != 0), simple phaseCorrelate won't detect it as well,
@@ -371,12 +372,12 @@ void TestImageWarpCorrectness()
     SimilarityTransform T {0.f, 0.f, 5.f, 7.f}; // shift x=5, y=7
 
     // 4) Warp the image
-    Halide::Runtime::Buffer<float> warped_out(W, H);
+    Buffer<float> warped_out(W, H);
     ImageWarp(synthetic_in, T.inverse(), warped_out); 
     // (We use T.inverse() if we interpret "output -> input" mapping. Adjust to your usage.)
 
     // 5) Convert back to CV_32F for phase correlation
-    cv::Mat warped_mat = halide_buffer_to_mat(warped_out);
+    cv::Mat warped_mat = buffer_to_mat(warped_out);
     cv::Mat in_float, warped_float;
     synthetic.convertTo(in_float, CV_32F);
     warped_mat.convertTo(warped_float, CV_32F);
@@ -667,17 +668,17 @@ int AlignImagePair()
     //    If your code only supports single-channel, convert first:
     cv::Mat inputGray;
     cv::cvtColor(inputImg, inputGray, cv::COLOR_BGR2GRAY);
-    Halide::Runtime::Buffer<uint8_t> inputHalide = mat_to_halide_buffer_u8(inputGray);
+    Buffer<uint8_t> inputImage = mat_to_buffer_u8(inputGray);
 
     // We'll warp into a float buffer (as in your code). Adjust size if needed.
-    Halide::Runtime::Buffer<float> warpedBuf(inputGray.cols, inputGray.rows);
-    if (!ImageWarp(inputHalide, transform2, warpedBuf)) {
+    Buffer<float> warpedBuf(inputGray.cols, inputGray.rows);
+    if (!ImageWarp(inputImage, transform2, warpedBuf)) {
         std::cerr << "Error: ImageWarp failed.\n";
         return 1;
     }
 
     // Convert float buffer back to 8-bit for saving
-    cv::Mat warpedMat = halide_buffer_to_mat(warpedBuf);  // => CV_32FC1
+    cv::Mat warpedMat = buffer_to_mat(warpedBuf);  // => CV_32FC1
     warpedMat.convertTo(warpedMat, CV_8UC1);              // clamp/convert to grayscale 8-bit
 
     // 6) Write the warped output

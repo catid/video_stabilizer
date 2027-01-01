@@ -7,7 +7,6 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
-#include "HalideRuntime.h"   // for halide_set_num_threads()
 
 // Compute median of vector<double>
 static double median(std::vector<double>& v)
@@ -89,20 +88,6 @@ int main(int argc, char** argv)
     }
 
     // ------------------------------------------------------------------
-    // Configure the underlying Halide thread-pool to avoid accidental
-    // oversubscription (or under-subscription).  Halide uses a single
-    // global thread-pool that defaults to std::thread::hardware_concurrency()
-    // threads.  When we also spawn our own pool of worker threads, this can
-    // easily lead to the application utilising just a single core: Halide
-    // detects nested parallelism and falls back to serial execution to
-    // prevent runaway thread creation.  As a consequence, the heavy image
-    // processing done inside each worker ends up running single-threaded.
-    //
-    // We explicitly tell Halide to use *one* thread per pipeline here so
-    // that the outer worker threads may all execute in parallel and fully
-    // utilise the machine.
-    // ------------------------------------------------------------------
-    halide_set_num_threads(1);
     cv::VideoCapture cap(videoPath);
     if(!cap.isOpened()) {
         std::cerr << "Cannot open " << videoPath << std::endl;

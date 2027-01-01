@@ -1,328 +1,98 @@
-cmake_minimum_required(VERSION 3.15)
-project(halide_test CXX)
-
-
-################################################################################
-# Dependencies
-
-# Must specify cmake -DHALIDE_VERSION=14.0.0
-if(DEFINED HALIDE_VERSION)
-    set(HALIDE_VERSION ${HALIDE_VERSION} CACHE STRING "Halide version")
-elseif(DEFINED ENV{HALIDE_VERSION})
-    set(HALIDE_VERSION $ENV{HALIDE_VERSION} CACHE STRING "Halide version")
-else()
-    set(HALIDE_VERSION "15.0.1" CACHE STRING "Halide version")
-endif()
-
-string(REGEX REPLACE "^([0-9]+)\\..*" "\\1" HALIDE_VERSION_MAJOR ${HALIDE_VERSION})
-string(REGEX REPLACE "^[0-9]+\\.([0-9]+)\\..*" "\\1" HALIDE_VERSION_MINOR ${HALIDE_VERSION})
-string(REGEX REPLACE "^[0-9]+\\.[0-9]+\\.([0-9]+)" "\\1" HALIDE_VERSION_PATCH ${HALIDE_VERSION})
-
-add_definitions(-DHALIDE_VERSION_MAJOR=${HALIDE_VERSION_MAJOR})
-add_definitions(-DHALIDE_VERSION_MINOR=${HALIDE_VERSION_MINOR})
-add_definitions(-DHALIDE_VERSION_PATCH=${HALIDE_VERSION_PATCH})
-
-message("Halide version specified: ${HALIDE_VERSION}: ${HALIDE_VERSION_MAJOR}.${HALIDE_VERSION_MINOR}.${HALIDE_VERSION_PATCH}")
-
-# Expect to find halide under ./distros/
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-x86-64-linux/lib/cmake/Halide")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-x86-64-linux/lib/cmake/HalideHelpers")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-arm-64-linux/lib/cmake/Halide")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-arm-64-linux/lib/cmake/HalideHelpers")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-x86-64-windows/lib/cmake/Halide")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-x86-64-windows/lib/cmake/HalideHelpers")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-arm-64-osx/lib/cmake/Halide")
-list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/distros/Halide-${HALIDE_VERSION}-arm-64-osx/lib/cmake/HalideHelpers")
-
-find_package(Halide REQUIRED)
-
-find_package(OpenCV REQUIRED)
-
-# Check if OpenCV was found
-if(NOT OpenCV_FOUND)
-    message(FATAL_ERROR "OpenCV not found. Please install OpenCV and ensure it's in your CMAKE_PREFIX_PATH.")
-endif()
-
-message("OpenCV version: ${OpenCV_VERSION}")
-message("OpenCV include dirs: ${OpenCV_INCLUDE_DIRS}")
-message("OpenCV libraries: ${OpenCV_LIBS}")
-
-
-################################################################################
-# Configuration
-
-set(THREADS_PREFER_PTHREAD_FLAG ON)
-find_package(Threads REQUIRED)
-
-# C++ language version
-set(CMAKE_C_STANDARD 11)
+cmake_minimum_required(VERSION 3.18)
+project(vstab LANGUAGES CXX)
+option(VSTAB_BUILD_OPENCV_DEMOS "Enable OpenCV demos and compatibility tests" OFF)
+option(VSTAB_DESKTOP "Build OpenCV compatibility layer and tools" OFF)
+option(VSTAB_ENABLE_CUDA "Build CUDA backend and benchmark" OFF)
+option(VSTAB_PROFILE "Collect cumulative stage durations" OFF)
+option(ENABLE_SANITIZERS "ASan and UBSan on CPU" OFF)
+option(VSTAB_BENCH "Build CPU microbenchmark" OFF)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# Debug/Release Modes
-set(CMAKE_CONFIGURATION_TYPES "Debug;Release" CACHE STRING "" FORCE)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
-set(CMAKE_CXX_FLAGS_DEBUG "-g ${AIK_DEBUG_OPT} -march=native -fstack-protector")
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native")
-
-# In debug mode, add -DDEBUG
-add_compile_options("$<$<CONFIG:DEBUG>:-DDEBUG>")
-
-if(MSVC)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4")
-else()
-    # Static library: -fPIC
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-endif()
-
-find_package(Eigen3 3.3 REQUIRED NO_MODULE)
-
-
-################################################################################
-# Library: imgproc
-
-add_library(imgproc SHARED
-    imgproc.cpp
-    imgproc.hpp
-    alignment.cpp
-    alignment.hpp
-    tools.cpp
-    tools.hpp
-    stabilizer.cpp
-    stabilizer.hpp
-    smoother.cpp
-    smoother.hpp
-)
-
-target_include_directories(imgproc
-    PUBLIC
-        ${OpenCV_INCLUDE_DIRS}
-)
-
-target_link_libraries(imgproc
-    PUBLIC
-        Halide::Halide
-        Threads::Threads
-        ${OpenCV_LIBS}
-        Eigen3::Eigen
-)
-
-if(MSVC)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4")
-
-    # Make DLL work like on Linux
-    set_target_properties(imgproc PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
-endif()
-
-
-################################################################################
-# Generators
-
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(STATUS "64-bit build")
-    set(HALIDE_BITS 64)
-elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(STATUS "32-bit build")
-    set(HALIDE_BITS 32)
-else()
-    message(FATAL_ERROR "Unknown architecture")
-endif()
-
-if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
-    message(STATUS "Configuring on Linux")
-    set(HALIDE_OS "linux")
-elseif(${CMAKE_SYSTEM_NAME} STREQUAL "Darwin")
-    message(STATUS "Configuring on macOS")
-    set(HALIDE_OS "osx")
-elseif(${CMAKE_SYSTEM_NAME} STREQUAL "Windows")
-    message(STATUS "Configuring on Windows")
-    set(HALIDE_OS "windows")
-else()
-    message(FATAL_ERROR "Unknown OS ${CMAKE_SYSTEM_NAME}")
-endif()
-
-if(${CMAKE_HOST_SYSTEM_PROCESSOR} MATCHES "arm|aarch64")
-    message(STATUS "ARM architecture detected")
-    set(HALIDE_TARGET_ARCH "arm-${HALIDE_BITS}-${HALIDE_OS}-enable_llvm_loop_opt")
-elseif(${CMAKE_HOST_SYSTEM_PROCESSOR} MATCHES "amd64|AMD64|x86_64|X86_64")
-    message(STATUS "Intel architecture detected")
-    set(HALIDE_TARGET_ARCH "x86-64-${HALIDE_OS}-avx-avx2-f16c-fma-sse41-enable_llvm_loop_opt")
-else()
-    message(FATAL_ERROR "Unknown architecture is ${CMAKE_HOST_SYSTEM_PROCESSOR}")
-endif()
-
-function(generate_target)
-
-    # Pass through arguments to usual function from Halide
-    add_halide_library(${ARGV}
-        # Configure it for the target architecture
-        TARGETS
-            ${HALIDE_TARGET_ARCH}
-    )
-
-    message("Configuring generator: ${ARGV0}")
-
-    set(GENERATED_HEADERS ${GENERATED_HEADERS} ${CMAKE_CURRENT_BINARY_DIR}/${ARGV0}.h PARENT_SCOPE)
-
-    # "whole-archive" is not supported on OSX.
-    if (APPLE)
-        set(WHOLE_ARCHIVE_FLAG "-all_load")
-        set(NO_WHOLE_ARCHIVE_FLAG "-noall_load")
-    else()
-        set(WHOLE_ARCHIVE_FLAG "--whole-archive")
-        set(NO_WHOLE_ARCHIVE_FLAG "--no-whole-archive")
+add_library(vstab_obj OBJECT src/motion.cpp smoother.cpp src/stream.cpp src/align.cpp src/phase.cpp src/warp.cpp)
+set_target_properties(vstab_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+option(VSTAB_SVE2 "Build Linux/Android AArch64 runtime SVE2 dispatch" OFF)
+if(VSTAB_SVE2)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" OR NOT CMAKE_SYSTEM_NAME MATCHES "Linux|Android")
+        message(FATAL_ERROR "VSTAB_SVE2 requires Linux or Android AArch64")
     endif()
-
-    # This causes the generated library to get sucked up into the imgproc library
-    # and the symbol persists even if it's not used by anything
-    target_link_libraries(imgproc
-        PUBLIC
-            "-Wl,${WHOLE_ARCHIVE_FLAG}"
-            ${ARGV0}
-            "-Wl,${NO_WHOLE_ARCHIVE_FLAG}"
-    )
-endfunction()
-
-add_executable(generators
-    generators.cpp
-    generators_tools.cpp
-)
-target_link_libraries(generators PRIVATE Halide::Generator)
-
-generate_target(pyr_down FROM generators
-    GENERATOR pyr_down
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-generate_target(grad_xy FROM generators
-    GENERATOR grad_xy
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-generate_target(image_warp FROM generators
-    GENERATOR image_warp
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-generate_target(grad_argmax_2 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=2
-)
-generate_target(grad_argmax_4 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=4
-)
-generate_target(grad_argmax_6 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=6
-)
-generate_target(grad_argmax_8 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=8
-)
-generate_target(grad_argmax_10 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=10
-)
-generate_target(grad_argmax_12 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=12
-)
-generate_target(grad_argmax_14 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=14
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-generate_target(grad_argmax_16 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=16
-)
-generate_target(grad_argmax_18 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=18
-)
-generate_target(grad_argmax_20 FROM generators
-    GENERATOR grad_argmax
-    PARAMS tile_size=20
-)
-
-generate_target(sparse_jac FROM generators
-    GENERATOR sparse_jac
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-generate_target(sparse_ica FROM generators
-    GENERATOR sparse_ica
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-generate_target(sparse_warpdiff FROM generators
-    GENERATOR sparse_warpdiff
-    #AUTOSCHEDULER Halide::Adams2019
-    #SCHEDULE ON
-)
-
-
-################################################################################
-# Apps
-
-# App: align_test
-
-add_executable(align_test
-    align_test.cpp
-)
-target_link_libraries(align_test
-    imgproc
-)
-install(TARGETS align_test DESTINATION bin)
-
-# App: video_test
-
-add_executable(video_test
-video_test.cpp
-)
-target_link_libraries(video_test
-    imgproc
-)
-install(TARGETS video_test DESTINATION bin)
-
-# -----------------------------------------------------------------------------
-# Tool: eval_jitter  (computes frame-to-frame jitter of a video)
-# -----------------------------------------------------------------------------
-
-add_executable(eval_jitter
-    eval_jitter.cpp
-)
-target_link_libraries(eval_jitter
-    imgproc
-)
-install(TARGETS eval_jitter DESTINATION bin)
-
-# -----------------------------------------------------------------------------
-# Tool: grid_search_smoother  (hyper-parameter tuner)
-# -----------------------------------------------------------------------------
-
-add_executable(grid_search_smoother
-    grid_search_smoother.cpp
-)
-target_link_libraries(grid_search_smoother
-    imgproc
-)
-install(TARGETS grid_search_smoother DESTINATION bin)
-
-# Tool: grid_search_align (aligner parameter tuner)
-add_executable(grid_search_align
-    grid_search_align.cpp
-)
-target_link_libraries(grid_search_align
-    imgproc
-)
-install(TARGETS grid_search_align DESTINATION bin)
+    target_sources(vstab_obj PRIVATE src/sve2.cpp)
+    target_compile_definitions(vstab_obj PRIVATE VSTAB_RUNTIME_SVE2)
+    set_source_files_properties(src/sve2.cpp PROPERTIES COMPILE_OPTIONS "-march=armv9-a+sve2")
+endif()
+target_include_directories(vstab_obj PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(VSTAB_PROFILE)
+    target_compile_definitions(vstab_obj PUBLIC VSTAB_PROFILE)
+endif()
+if(NOT MSVC)
+    target_compile_options(vstab_obj PRIVATE -fno-math-errno)
+    set_source_files_properties(src/warp.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+if(ENABLE_SANITIZERS)
+    target_compile_options(vstab_obj PUBLIC -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(vstab_obj PUBLIC -fsanitize=address,undefined -no-pie)
+endif()
+foreach(target vstab vstab_core)
+    add_library(${target} STATIC)
+    target_link_libraries(${target} PUBLIC vstab_obj)
+endforeach()
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(core_regression tests/core_regression.cpp)
+    target_link_libraries(core_regression PRIVATE vstab_core)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ENABLE_SANITIZERS)
+        target_compile_definitions(core_regression PRIVATE VSTAB_COUNT_C_ALLOC)
+        target_link_options(core_regression PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+    endif()
+    if(NOT MSVC)
+        target_compile_options(core_regression PRIVATE -ffp-contract=off)
+    endif()
+    add_test(NAME core_regression COMMAND core_regression)
+endif()
+if(VSTAB_BENCH)
+    add_executable(vstab_bench bench/cpu.cpp)
+    target_link_libraries(vstab_bench PRIVATE vstab_core)
+endif()
+if(VSTAB_DESKTOP OR VSTAB_BUILD_OPENCV_DEMOS)
+    find_package(OpenCV REQUIRED COMPONENTS core imgproc video videoio imgcodecs highgui calib3d)
+    add_library(imgproc imgproc.cpp alignment.cpp tools.cpp stabilizer.cpp)
+    target_include_directories(imgproc PUBLIC ${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(imgproc PUBLIC vstab_core ${OpenCV_LIBS})
+    foreach(app align_test video_test eval_jitter grid_search_smoother grid_search_align)
+        add_executable(${app} ${app}.cpp)
+        target_link_libraries(${app} PRIVATE imgproc)
+        install(TARGETS ${app} DESTINATION bin)
+    endforeach()
+    if(BUILD_TESTING)
+        foreach(suite imgproc alignment phase smoother gaussian_smoother stream crop)
+            add_executable(${suite}_regression tests/${suite}_regression.cpp)
+            target_link_libraries(${suite}_regression PRIVATE imgproc)
+            add_test(NAME ${suite}_regression COMMAND ${suite}_regression)
+        endforeach()
+    endif()
+endif()
+if(VSTAB_BENCH)
+    add_executable(replay bench/replay.cpp)
+    target_link_libraries(replay PRIVATE vstab_core)
+    if(VSTAB_DESKTOP OR VSTAB_BUILD_OPENCV_DEMOS)
+        add_executable(check_replay bench/replay.cpp)
+        target_compile_definitions(check_replay PRIVATE VSTAB_ORACLE)
+        target_compile_options(check_replay PRIVATE -ffp-contract=off)
+        target_link_libraries(check_replay PRIVATE imgproc)
+    endif()
+endif()
+if(VSTAB_ENABLE_CUDA)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    add_library(vstab_cuda STATIC src/cuda/vstab_cuda.cu)
+    set_target_properties(vstab_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+    target_compile_options(vstab_cuda PRIVATE -lineinfo -Xptxas=-v)
+    target_include_directories(vstab_cuda PUBLIC src/cuda)
+    target_link_libraries(vstab_cuda PUBLIC CUDA::cudart)
+    if(VSTAB_BENCH)
+        add_executable(cuda_bench bench/gpu.cpp)
+        target_link_libraries(cuda_bench PRIVATE vstab_cuda vstab_core)
+    endif()
+endif()

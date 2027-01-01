@@ -64,7 +64,7 @@ int main(int argc, char** argv)
                 frameMeds.push_back(mf[n]);
             }
 
-            prevGray = gray;
+            std::swap(prevGray, gray); // Keep the previous pixels alive across cvtColor.
         }
 
         double medJitter = median(frameMeds);

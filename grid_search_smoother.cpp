@@ -1,7 +1,6 @@
 #include "stabilizer.hpp"
 
 #include <opencv2/opencv.hpp>
-#include <HalideRuntime.h>
 
 #include <iostream>
 #include <vector>
@@ -127,9 +126,7 @@ int main(int argc, char** argv)
     }
 
     // ------------------------------------------------------------------
-    // Configure threading for Halide + OpenCV to avoid nested-parallelism
     // ------------------------------------------------------------------
-    halide_set_num_threads(1);
     cv::setNumThreads(1);
 
     // ------------------------------------------------------------------
@@ -233,6 +230,9 @@ int main(int argc, char** argv)
                 cv::Mat o = stab.processFrame(f);
                 if (!o.empty()) outs.push_back(o.clone());
             }
+
+            for (cv::Mat o = stab.flush(); !o.empty(); o = stab.flush())
+                outs.push_back(o.clone());
 
             if (outs.size() < 2) continue; // insufficient output frames
 

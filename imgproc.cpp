@@ -1,275 +1,223 @@
 #include "imgproc.hpp"
+#include "runwarp.hpp"
 
 #include <sstream>
 #include <random>
 #include <algorithm>
 #include <unordered_set>
 #include <vector>
+#include <limits>
+#include <stdexcept>
+#include <cmath>
 
-#include "sparse_jac.h"
-#include "pyr_down.h"
-#include "image_warp.h"
-#include "grad_xy.h"
-#include "grad_argmax_20.h"
-#include "grad_argmax_18.h"
-#include "grad_argmax_16.h"
-#include "grad_argmax_14.h"
-#include "grad_argmax_12.h"
-#include "grad_argmax_10.h"
-#include "grad_argmax_8.h"
-#include "grad_argmax_6.h"
-#include "grad_argmax_4.h"
-#include "grad_argmax_2.h"
-#include "sparse_ica.h"
-#include "sparse_warpdiff.h"
-
-bool SparseJacobian(
-    Halide::Runtime::Buffer<float>& grad_x,
-    Halide::Runtime::Buffer<float>& grad_y,
-    Halide::Runtime::Buffer<uint16_t>& local_max_x,
-    Halide::Runtime::Buffer<uint16_t>& local_max_y,
-    Halide::Runtime::Buffer<float>& output_x,
-    Halide::Runtime::Buffer<float>& output_y)
-{
-    if (output_x.dimensions() != 3 ||
-        output_x.dim(0).extent() != local_max_x.dim(0).extent() ||
-        output_x.dim(1).extent() != local_max_x.dim(1).extent())
-    {
-        output_x = Halide::Runtime::Buffer<float>(local_max_x.dim(0).extent(), local_max_x.dim(1).extent(), 4);
-        output_y = Halide::Runtime::Buffer<float>(local_max_x.dim(0).extent(), local_max_x.dim(1).extent(), 4);
-    }
-
-    int r = sparse_jac(grad_x, grad_y, local_max_x, local_max_y, output_x, output_y);
-    return r == 0;
+#include "src/internal.hpp"
+static vstab::Gray gray(const Buffer<uint8_t>& a) {
+    return {a.data(), a.width(), a.height(), size_t(a.stride(1))};
+}
+static float warped(vstab::Gray g, SimilarityTransform t, int x, int y) {
+    Point q = t.warp({double(x), double(y)}, g.w * .5, g.h * .5);
+    return vstab::sample<true>(g, q.x, q.y);
 }
 
-bool SparseICA(
-    Halide::Runtime::Buffer<uint8_t>& input_template,
-    Halide::Runtime::Buffer<uint8_t>& input_keyframe,
-    Halide::Runtime::Buffer<uint16_t>& selected_pixels_x,
-    Halide::Runtime::Buffer<uint16_t>& selected_pixels_y,
-    Halide::Runtime::Buffer<float>& selected_jacobians_x,
-    Halide::Runtime::Buffer<float>& selected_jacobians_y,
-    const SimilarityTransform& transform,
-    Halide::Runtime::Buffer<double>& output)
-{
-    if (output.dimensions() != 1 ||
-        output.dim(0).extent() != 4)
-    {
-        output = Halide::Runtime::Buffer<double>(4);
+template <typename T> static bool hostBuffer(const Buffer<T>& b, int dims) {
+    if (b.dimensions() != dims || !b.data() || b.stride(0) != 1)
+        return false;
+    int64_t span = 1;
+    for (int i = 0; i < dims; ++i) {
+        const auto d = b.dim(i);
+        if (d.min() != 0 || d.extent() < 1 || d.stride() < span)
+            return false;
+        if (int64_t(d.extent()) * d.stride() > INT32_MAX)
+            return false;
+        span += int64_t(d.extent() - 1) * d.stride();
+        if (span > INT32_MAX / int64_t(sizeof(T)))
+            return false;
     }
-
-    int r = sparse_ica(
-        input_template,
-        input_keyframe,
-        selected_pixels_x,
-        selected_pixels_y,
-        selected_jacobians_x,
-        selected_jacobians_y,
-        static_cast<float>(transform.A),
-        static_cast<float>(transform.B),
-        // Convert center-based translation to UL-based for the kernel
-        static_cast<float>(transform.TX - transform.A * (input_template.width()*0.5f) +
-                                              transform.B * (input_template.height()*0.5f)),
-        static_cast<float>(transform.TY - transform.B * (input_template.width()*0.5f) -
-                                              transform.A * (input_template.height()*0.5f)),
-        output);
-    return r == 0;
-}
-
-bool SparseWarpDiff(
-    Halide::Runtime::Buffer<uint8_t>& input_template,
-    Halide::Runtime::Buffer<uint8_t>& input_keyframe,
-    Halide::Runtime::Buffer<uint16_t>& local_max,
-    const SimilarityTransform& transform,
-    Halide::Runtime::Buffer<uint16_t>& output)
-{
-    if (output.dimensions() != 2 ||
-        output.dim(0).extent() != local_max.dim(0).extent() ||
-        output.dim(1).extent() != local_max.dim(1).extent())
-    {
-        output = Halide::Runtime::Buffer<uint16_t>(local_max.dim(0).extent(), local_max.dim(1).extent());
-    }
-
-    int r = sparse_warpdiff(
-        input_template,
-        input_keyframe,
-        local_max,
-        static_cast<float>(transform.A),
-        static_cast<float>(transform.B),
-        static_cast<float>(transform.TX - transform.A * (input_template.width()*0.5f) +
-                                          transform.B * (input_template.height()*0.5f)),
-        static_cast<float>(transform.TY - transform.B * (input_template.width()*0.5f) -
-                                          transform.A * (input_template.height()*0.5f)),
-        output);
-    return r == 0;
-}
-
-bool PyrDown(
-    Halide::Runtime::Buffer<uint8_t>& input,
-    Halide::Runtime::Buffer<uint8_t>& output)
-{
-    int r = pyr_down(input, output);
-    return r == 0;
-}
-
-bool ImageWarp(
-    Halide::Runtime::Buffer<uint8_t>& input,
-    const SimilarityTransform& transform,
-    Halide::Runtime::Buffer<float>& output)
-{
-    // The Halide-generated kernel expects the translation component to be
-    // specified with respect to the origin (upper-left).  Convert the provided
-    // center-based (TX,TY) into the equivalent origin-based translation.
-
-    double cx = (input.width()  - 1) * 0.5; // width and height are at least 1
-    double cy = (input.height() - 1) * 0.5;
-
-    double tx_ul = transform.TX - transform.A * cx + transform.B * cy;
-    double ty_ul = transform.TY - transform.B * cx - transform.A * cy;
-
-    int r = image_warp(input, transform.A, transform.B, tx_ul, ty_ul, output);
-    return r == 0;
-}
-
-bool GradXY(
-    Halide::Runtime::Buffer<uint8_t>& input,
-    Halide::Runtime::Buffer<float>& output_x,
-    Halide::Runtime::Buffer<float>& output_y)
-{
-    int r = grad_xy(input, output_x, output_y);
-    return r == 0;
-}
-
-bool GradArgMax(
-    Halide::Runtime::Buffer<float>& grad_x,
-    Halide::Runtime::Buffer<float>& grad_y,
-    int& tile_size,
-    Halide::Runtime::Buffer<uint16_t>& local_max_x,
-    Halide::Runtime::Buffer<uint16_t>& local_max_y)
-{
-    const int min_tiles = 1000;
-    const int max_tile_size = 20; // even numbers between 2 and 20
-
-    tile_size = 2;
-    for (int i = 4; i <= max_tile_size; i += 2) {
-        int tx = grad_x.width() / i;
-        int ty = grad_y.height() / i;
-        if (tx * ty < min_tiles) {
-            break;
-        }
-        tile_size = i;
-    }
-
-    int width_tiles = grad_x.width() / tile_size;
-    int height_tiles = grad_y.height() / tile_size;
-    if (local_max_x.dimensions() != 3 ||
-        local_max_x.dim(0).extent() != width_tiles ||
-        local_max_x.dim(1).extent() != height_tiles)
-    {
-        local_max_x = Halide::Runtime::Buffer<uint16_t>(width_tiles, height_tiles, 2);
-        local_max_y = Halide::Runtime::Buffer<uint16_t>(width_tiles, height_tiles, 2);
-    }
-
-    int r = -1;
-    if (tile_size >= 19 /* 19-20*/) {
-        r = grad_argmax_20(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 17 /* 17-18*/) {
-        r = grad_argmax_18(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 15 /* 15-16*/) {
-        r = grad_argmax_16(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 13 /* 13-14*/) {
-        r = grad_argmax_14(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 11 /* 11-12*/) {
-        r = grad_argmax_12(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 9 /* 9-10*/) {
-        r = grad_argmax_10(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 7 /* 7-8*/) {
-        r = grad_argmax_8(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 5 /* 5-6*/) {
-        r = grad_argmax_6(grad_x, grad_y, local_max_x, local_max_y);
-    } else if (tile_size >= 3 /* 3-4*/) {
-        r = grad_argmax_4(grad_x, grad_y, local_max_x, local_max_y);
-    } else { /* 1-2 */
-        r = grad_argmax_2(grad_x, grad_y, local_max_x, local_max_y);
-    }
-
-    if (r != 0) {
-        return false; // The underlying grad_argmax_xx(...) call failed
-    }
-
     return true;
 }
 
-Halide::Runtime::Buffer<uint8_t> mat_to_halide_buffer_u8(const cv::Mat &mat)
-{
-    // Ensure the input is a single-channel 8-bit image
-    if (mat.type() != CV_8UC1) {
-        throw std::runtime_error("Input cv::Mat must be an 8-bit single-channel (grayscale) image.");
-    }
-
-    // Ensure the image data is stored continuously in memory
-    cv::Mat continuous_mat = mat;
-    if (!mat.isContinuous()) {
-        // Create a continuous copy of the matrix
-        continuous_mat = mat.clone();
-        if (!continuous_mat.isContinuous()) {
-            throw std::runtime_error("Failed to create a continuous copy of the input cv::Mat.");
-        }
-    }
-
-    halide_dimension_t shape[2] = {
-        {0, continuous_mat.cols, (int32_t)(continuous_mat.step1(1) / sizeof(uint8_t))},
-        {0, continuous_mat.rows, (int32_t)(continuous_mat.step1(0) / sizeof(uint8_t))},
-    };
-
-    // Create the Halide buffer with the appropriate dimensions
-    Halide::Runtime::Buffer<uint8_t> halide_buffer(
-        continuous_mat.data, // Pointer to the image data
-        2,
-        shape
-    );
-
-    return halide_buffer;
+template <typename T, typename U> static bool sameImageSize(const Buffer<T>& a, const Buffer<U>& b) {
+    return hostBuffer(a, 2) && hostBuffer(b, 2) && a.width() == b.width() && a.height() == b.height();
 }
 
-Halide::Runtime::Buffer<uint8_t> bgr_mat_to_halide_buffer_u8(const cv::Mat &mat)
-{
-    // Ensure the input is a 3-channel 8-bit image
-    if (mat.type() != CV_8UC3) {
-        throw std::runtime_error("Input cv::Mat must be an 8-bit 3-channel (BGR) image.");
-    }
-
-    // Ensure the image data is stored continuously in memory
-    cv::Mat continuous_mat = mat;
-    if (!mat.isContinuous()) {
-        // Create a continuous copy of the matrix
-        continuous_mat = mat.clone();
-        if (!continuous_mat.isContinuous()) {
-            throw std::runtime_error("Failed to create a continuous copy of the input cv::Mat.");
-        }
-    }
-
-    halide_dimension_t shape[3] = {
-        {0, continuous_mat.cols, (int32_t)(continuous_mat.step1(1) / 3)},
-        {0, continuous_mat.rows, (int32_t)(continuous_mat.step1(0) / 3)},
-        {0, 3, (int32_t)3}
-    };
-
-    // Create the Halide buffer with the appropriate dimensions
-    Halide::Runtime::Buffer<uint8_t> halide_buffer(
-        continuous_mat.data, // Pointer to the image data
-        3,
-        shape
-    );
-
-    return halide_buffer;
+template <typename T> static bool planes(const Buffer<T>& b, int width, int height, int channels) {
+    return hostBuffer(b, 3) && b.width() == width && b.height() == height && b.channels() == channels;
 }
 
-cv::Mat halide_buffer_to_mat(const Halide::Runtime::Buffer<uint8_t> &buffer) {
+bool SparseJacobian(Buffer<float>& grad_x, Buffer<float>& grad_y, Buffer<uint16_t>& local_max_x,
+                    Buffer<uint16_t>& local_max_y, Buffer<float>& output_x, Buffer<float>& output_y) {
+    if (!sameImageSize(grad_x, grad_y) || !hostBuffer(local_max_x, 3) || local_max_x.channels() != 2 ||
+        local_max_x.width() < 8 || local_max_x.height() < 7 || &output_x == &output_y ||
+        &output_x == &grad_x || &output_x == &grad_y || &output_y == &grad_x || &output_y == &grad_y)
+        return false;
+    const int w = local_max_x.width(), h = local_max_x.height();
+    if (!planes(local_max_y, w, h, 2) || int64_t(w) * h > INT32_MAX / (4 * sizeof(float)))
+        return false;
+    if (!planes(output_x, w, h, 4) || !planes(output_y, w, h, 4) || output_x.data() == output_y.data()) {
+        output_x = Buffer<float>(w, h, 4);
+        output_y = Buffer<float>(w, h, 4);
+    }
+
+    for (int axis : {0, 1}) {
+        auto& loc = axis ? local_max_y : local_max_x;
+        auto& out = axis ? output_y : output_x;
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i) {
+                int x = std::min<int>(grad_x.width() - 1, loc(i, j, 0)),
+                    y = std::min<int>(grad_x.height() - 1, loc(i, j, 1));
+                float u = x - grad_x.width() * .5f, v = y - grad_x.height() * .5f;
+                float d = 2 * (axis ? grad_y : grad_x)(x, y);
+                out(i, j, 0) = d * (axis ? v : u) / grad_x.width();
+                out(i, j, 1) = d * (axis ? u : -v) / grad_x.width();
+                out(i, j, 2) = axis ? 0 : d;
+                out(i, j, 3) = axis ? d : 0;
+            }
+    }
+    return true;
+}
+
+bool SparseICA(Buffer<uint8_t>& input_template, Buffer<uint8_t>& input_keyframe,
+               Buffer<uint16_t>& selected_pixels_x, Buffer<uint16_t>& selected_pixels_y,
+               Buffer<float>& selected_jacobians_x, Buffer<float>& selected_jacobians_y,
+               const SimilarityTransform& transform, Buffer<double>& output) {
+    auto validSelection = [](const auto& pixels, const auto& jacobians) {
+        return hostBuffer(pixels, 2) && pixels.width() >= 16 && pixels.height() == 2 &&
+               hostBuffer(jacobians, 2) && jacobians.width() == pixels.width() && jacobians.height() == 4;
+    };
+    if (!sameImageSize(input_template, input_keyframe) ||
+        !validSelection(selected_pixels_x, selected_jacobians_x) ||
+        !validSelection(selected_pixels_y, selected_jacobians_y))
+        return false;
+    if (!hostBuffer(output, 1) || output.width() != 4) {
+        output = Buffer<double>(4);
+    }
+
+    output.fill(0);
+    for (int axis : {0, 1}) {
+        auto& pts = axis ? selected_pixels_y : selected_pixels_x;
+        auto& jac = axis ? selected_jacobians_y : selected_jacobians_x;
+        for (int i = 0; i < pts.width(); ++i) {
+            int x = pts(i, 0), y = pts(i, 1);
+            float d = gray(input_template).at(x, y) - warped(gray(input_keyframe), transform, x, y);
+            for (int k = 0; k < 4; ++k)
+                output(k) += .5 * (jac(i, k) * d);
+        }
+    }
+    return true;
+}
+
+bool SparseWarpDiff(Buffer<uint8_t>& input_template, Buffer<uint8_t>& input_keyframe,
+                    Buffer<uint16_t>& local_max, const SimilarityTransform& transform,
+                    Buffer<uint16_t>& output) {
+    if (!sameImageSize(input_template, input_keyframe) || &output == &local_max ||
+        !hostBuffer(local_max, 3) || local_max.channels() != 2 || local_max.width() < 16 ||
+        local_max.height() < 2)
+        return false;
+    if (!hostBuffer(output, 2) || output.width() != local_max.width() ||
+        output.height() != local_max.height()) {
+        output = Buffer<uint16_t>(local_max.dim(0).extent(), local_max.dim(1).extent());
+    }
+
+    for (int j = 0; j < output.height(); ++j)
+        for (int i = 0; i < output.width(); ++i) {
+            int x = std::min<int>(local_max(i, j, 0), input_template.width() - 1);
+            int y = std::min<int>(local_max(i, j, 1), input_template.height() - 1);
+            output(i, j) =
+                uint16_t(std::abs(input_template(x, y) - warped(gray(input_keyframe), transform, x, y)));
+        }
+    return true;
+}
+
+bool PyrDown(Buffer<uint8_t>& input, Buffer<uint8_t>& output) {
+    if (!hostBuffer(input, 2) || !hostBuffer(output, 2) || output.height() < 12 ||
+        input.data() == output.data())
+        return false;
+    if (output.width() != input.width() / 2 || output.height() != input.height() / 2)
+        return false;
+    std::vector<uint16_t> tmp(input.width() + 4);
+    for (int y = 0; y < output.height(); ++y)
+        vstab::downRow(gray(input), y, &output(0, y), tmp.data());
+    return true;
+}
+
+bool ImageWarp(Buffer<uint8_t>& input, const SimilarityTransform& transform, Buffer<float>& output) {
+    if (!hostBuffer(input, 2) || !hostBuffer(output, 2))
+        return false;
+    auto g = gray(input);
+    for (int y = 0; y < output.height(); ++y)
+        for (int x = 0; x < output.width(); ++x) {
+            auto q = transform.warp({double(x), double(y)}, g.w * .5, g.h * .5);
+            output(x, y) = vstab::sample<false>(g, q.x, q.y);
+        }
+    return true;
+}
+
+bool GradXY(Buffer<uint8_t>& input, Buffer<float>& output_x, Buffer<float>& output_y) {
+    if (!sameImageSize(input, output_x) || !sameImageSize(input, output_y) || input.width() < 32 ||
+        output_x.data() == output_y.data())
+        return false;
+    auto g = gray(input);
+    for (int y = 0; y < g.h; ++y)
+        for (int x = 0; x < g.w; ++x) {
+            output_x(x, y) = .5f * (g.at(x + 1, y) - g.at(x - 1, y));
+            output_y(x, y) = .5f * (g.at(x, y + 1) - g.at(x, y - 1));
+        }
+    return true;
+}
+
+bool GradArgMax(Buffer<float>& grad_x, Buffer<float>& grad_y, int& tile_size,
+                Buffer<uint16_t>& local_max_x, Buffer<uint16_t>& local_max_y) {
+    if (!sameImageSize(grad_x, grad_y) || grad_x.width() < 2 || grad_x.height() < 2 ||
+        grad_x.width() > 65536 || grad_x.height() > 65536 || &local_max_x == &local_max_y)
+        return false;
+    tile_size = vstab::tileSize(grad_x.width(), grad_x.height());
+    int width_tiles = grad_x.width() / tile_size;
+    int height_tiles = grad_y.height() / tile_size;
+    if (!planes(local_max_x, width_tiles, height_tiles, 2) ||
+        !planes(local_max_y, width_tiles, height_tiles, 2) || local_max_x.data() == local_max_y.data()) {
+        local_max_x = Buffer<uint16_t>(width_tiles, height_tiles, 2);
+        local_max_y = Buffer<uint16_t>(width_tiles, height_tiles, 2);
+    }
+
+    for (int axis : {0, 1}) {
+        auto& grad = axis ? grad_y : grad_x;
+        auto& loc = axis ? local_max_y : local_max_x;
+        for (int j = 0; j < height_tiles; ++j)
+            for (int i = 0; i < width_tiles; ++i) {
+                float best = -1;
+                for (int y = j * tile_size; y < (j + 1) * tile_size; ++y)
+                    for (int x = i * tile_size; x < (i + 1) * tile_size; ++x) {
+                        float d = std::abs(grad(x, y));
+                        if (d > best) {
+                            best = d;
+                            loc(i, j, 0) = x;
+                            loc(i, j, 1) = y;
+                        }
+                    }
+            }
+    }
+    return true;
+}
+
+static void validateMatView(const cv::Mat& mat, int type) {
+    if (mat.empty() || mat.dims != 2 || mat.type() != type ||
+        mat.step[0] > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::runtime_error("Invalid cv::Mat type, shape or stride for view");
+}
+
+Buffer<uint8_t> mat_to_buffer_u8(const cv::Mat& mat) {
+    validateMatView(mat, CV_8UC1);
+    return Buffer<uint8_t>(mat.data, mat.cols, mat.rows, int(mat.step[0]), 1);
+}
+Buffer<uint8_t> bgr_mat_to_buffer_u8(const cv::Mat& mat) {
+    validateMatView(mat, CV_8UC3);
+    return Buffer<uint8_t>(mat.data, mat.cols, mat.rows, int(mat.step[0]), 3);
+}
+
+cv::Mat buffer_to_mat(const Buffer<uint8_t>& buffer) {
     // Ensure the buffer is 2-dimensional
     if (buffer.dimensions() != 2) {
-        throw std::runtime_error("Only 2-dimensional Halide buffers can be converted to cv::Mat.");
+        throw std::runtime_error("Only 2-dimensional buffers can be converted to cv::Mat.");
     }
 
     // Get buffer dimensions
@@ -279,17 +227,17 @@ cv::Mat halide_buffer_to_mat(const Halide::Runtime::Buffer<uint8_t> &buffer) {
     // Compute strides in bytes
     size_t stride_y = buffer.stride(1) * sizeof(uint8_t); // Bytes per row
 
-    // Create a cv::Mat header that wraps the Halide buffer's data
+    // Create a cv::Mat header that wraps the buffer's data
     // Note: cv::Mat does not take ownership of the data; ensure the buffer remains valid.
     cv::Mat mat(height, width, CV_8UC1, (void*)buffer.data(), stride_y);
 
     return mat;
 }
 
-cv::Mat halide_buffer_to_mat(const Halide::Runtime::Buffer<float> &buffer) {
+cv::Mat buffer_to_mat(const Buffer<float>& buffer) {
     // Ensure the buffer is 2-dimensional
     if (buffer.dimensions() != 2) {
-        throw std::runtime_error("Only 2-dimensional Halide buffers can be converted to cv::Mat.");
+        throw std::runtime_error("Only 2-dimensional buffers can be converted to cv::Mat.");
     }
 
     // Get buffer dimensions
@@ -299,18 +247,17 @@ cv::Mat halide_buffer_to_mat(const Halide::Runtime::Buffer<float> &buffer) {
     // Compute strides in bytes
     size_t stride_y = buffer.stride(1) * sizeof(float);
 
-    // Create a cv::Mat header that wraps the Halide buffer's data
+    // Create a cv::Mat header that wraps the buffer's data
     // Note: cv::Mat does not take ownership of the data; ensure the buffer remains valid.
     cv::Mat mat(height, width, CV_32FC1, (void*)buffer.data(), stride_y);
 
     return mat;
 }
 
-cv::Mat halide_vec4_to_mat(const Halide::Runtime::Buffer<double> &vec4)
-{
+cv::Mat vec4_to_mat(const Buffer<double>& vec4) {
     // Check that vec4 is a 1D buffer with extent == 4
     if (vec4.dimensions() != 1 || vec4.width() != 4) {
-        throw std::runtime_error("Expected a 1D Halide buffer of length 4");
+        throw std::runtime_error("Expected a 1D buffer of length 4");
     }
 
     // Create a 4x1 float matrix in OpenCV
@@ -324,161 +271,18 @@ cv::Mat halide_vec4_to_mat(const Halide::Runtime::Buffer<double> &vec4)
     return cv_vec; // 4x1 column vector
 }
 
-std::string SimilarityTransform::toString() const {
-    std::stringstream ss;
-    ss << "A=" << A << ", B=" << B << ", TX=" << TX << ", TY=" << TY;
-    return ss.str();
+vstab::Frame frameView(const cv::Mat& m) {
+    if (m.dims != 2 || m.empty() || (m.type() != CV_8UC1 && m.type() != CV_8UC3 && m.type() != CV_8UC4))
+        return {};
+    using F = vstab::Format;
+    return {m.data, m.cols, m.rows, m.step,
+            m.channels() == 3   ? F::BGR24
+            : m.channels() == 4 ? F::BGRA32
+                                : F::Gray8};
 }
-
-SimilarityTransform SimilarityTransform::inverse() const
-{
-    // The forward matrix is M = [[p, -q], [q, p]], with p=(1+A), q=B
-    // We want M^-1 plus the translation that inverts (TX,TY).  In the
-    // center-pivot parameterization, the translation component t = (TX,TY)
-    // is applied *after* the rotation about the center, so the inverse just
-    // needs to apply the inverse rotation to -t.
-    double p = 1.0 + A;   // (1 + A)
-    double q = B;
-    double denom = p * p + q * q; // (p^2 + q^2)
-
-    // (1 + A_inv) = p / denom
-    // B_inv       = - q / denom
-
-    SimilarityTransform Tinv;
-    Tinv.A  = (p / denom) - 1.0;   // (1 + A_inv) = p/denom
-    Tinv.B  = -q / denom;          // B_inv = -q/denom
-
-    // Translation: t_inv = - R_inv * t
-    double invX = (-p * TX - q * TY) / denom;
-    double invY = ( q * TX - p * TY) / denom;
-
-    Tinv.TX = invX;
-    Tinv.TY = invY;
-
-    return Tinv;
-}
-
-SimilarityTransform SimilarityTransform::compose(const SimilarityTransform &w2) const
-{
-    // "this" is T1, param w2 is T2.
-    // T3 = T2 ◦ T1 => T3(p) = T2( T1(p) )
-    // => (1 + A3) = (1 + A2)*(1 + A1) - B2*B1
-    //    B3       = (1 + A2)*B1 + B2*(1 + A1)
-    //    TX3      = (1 + A2)*TX1 - B2*TY1 + TX2
-    //    TY3      = B2*TX1 + (1 + A2)*TY1 + TY2
-
-    double p1 = 1.0 + A;
-    double q1 = B;
-    double p2 = 1.0 + w2.A;
-    double q2 = w2.B;
-
-    double A3  = (p2 * p1 - q2 * q1) - 1.0;
-    double B3  = (p2 * q1 + q2 * p1);
-    double TX3 = p2 * TX  - q2 * TY + w2.TX;
-    double TY3 = q2 * TX  + p2 * TY + w2.TY;
-
-    SimilarityTransform T3;
-    T3.A  = A3;
-    T3.B  = B3;
-    T3.TX = TX3;
-    T3.TY = TY3;
-
-    return T3;
-}
-
-Point SimilarityTransform::warp(Point p) const {
-    Point W;
-    W.x = (1 + A) * p.x - B * p.y + TX;
-    W.y = B * p.x + (1 + A) * p.y + TY;
-    return W;
-}
-
-// Warp with an explicit center of rotation (cx, cy). The parameters (A, B)
-// represent scale+rotation exactly as in warp(), but the rotation is applied
-// about the point (cx, cy) rather than the origin. After rotation/scale, an
-// additional translation (TX, TY) is applied. When (cx, cy) == (0,0) this is
-// equivalent to warp().
-Point SimilarityTransform::warp(Point p, double cx, double cy) const {
-    // Translate to center, apply rotation+scale, translate back, then translate
-    // by (TX, TY).
-    double px = p.x - cx;
-    double py = p.y - cy;
-
-    Point W;
-    W.x = (1 + A) * px - B * py + cx + TX;
-    W.y = B * px + (1 + A) * py + cy + TY;
-    return W;
-}
-
-double Point::distance(const Point& p) const {
-    double dx = x - p.x;
-    double dy = y - p.y;
-    return std::sqrt(dx * dx + dy * dy);
-}
-
-double SimilarityTransform::maxCornerDisplacement(double width, double height) const {
-    // Compute center of the image. Corners will be rotated about this point.
-    double cx = width  * 0.5;
-    double cy = height * 0.5;
-
-    Point ul{0.0,    0.0};
-    Point ur{width,  0.0};
-    Point ll{0.0,    height};
-    Point lr{width,  height};
-
-    // Find the maximum distance any corner moves.
-    double max_d = 0.0;
-    max_d = std::max(max_d, warp(ul, cx, cy).distance(ul));
-    max_d = std::max(max_d, warp(ur, cx, cy).distance(ur));
-    max_d = std::max(max_d, warp(ll, cx, cy).distance(ll));
-    max_d = std::max(max_d, warp(lr, cx, cy).distance(lr));
-
-    return max_d;
-}
-
-/**
- * \brief Warp a color image by the given SimilarityTransform using OpenCV.
- *
- * \param src       [in]  The input color image (CV_8UC3, etc.).
- * \param transform [in]  The similarity transform parameters.
- * \return               The warped output image.
- */
-cv::Mat warpBySimilarityTransform(const cv::Mat& src, const SimilarityTransform& transform)
-{
-    // Build the forward affine matrix from (A, B, TX, TY).
-    // Forward transform (x_out, y_out) = M * (x_in, y_in, 1)
-    //   where M is a 2x3 matrix:
-    //
-    //   M = [ 1 + A,   -B,     TX ]
-    //       [   B,   1 + A,   TY ]
-    //
-    // Because warpAffine() by default expects an inverse mapping,
-    // we will enable the WARP_INVERSE_MAP flag below so it interprets M as forward.
-    // Convert (TX,TY) from center-based to origin-based for warpAffine.
-    double cx = (src.cols - 1) * 0.5;
-    double cy = (src.rows - 1) * 0.5;
-
-    double tx_ul = transform.TX - transform.A * cx + transform.B * cy;
-    double ty_ul = transform.TY - transform.B * cx - transform.A * cy;
-
-    cv::Mat M = (cv::Mat_<double>(2, 3) <<
-                 1.0 + transform.A,  -transform.B,    tx_ul,
-                 transform.B,        1.0 + transform.A, ty_ul);
-
-    cv::Mat dst;
-    // Use the same size as the source for the output. Adjust as needed.
-    cv::Size outputSize(src.cols, src.rows);
-
-    int flags = cv::INTER_LINEAR/* | cv::WARP_INVERSE_MAP*/; // Combine them with bitwise OR
-    cv::warpAffine(
-        src,
-        dst,
-        M,
-        outputSize,
-        flags,               // pass combined flags here
-        cv::BORDER_CONSTANT, // border mode
-        cv::Scalar()         // border value
-    );
-
+cv::Mat warpBySimilarityTransform(const cv::Mat& src, const SimilarityTransform& t) {
+    cv::Mat dst(src.size(), src.type());
+    if (!vstab::warp(frameView(src), {dst.data, dst.step}, t))
+        throw std::domain_error("Invalid warp");
     return dst;
 }

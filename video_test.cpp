@@ -106,7 +106,7 @@ int main() {
             processedFrame = stabilizer.processFrame(frame);
 
             // Write the processed frame to the output video
-            writer.write(processedFrame);
+            if (!processedFrame.empty()) writer.write(processedFrame);
 
             frameCount++;
 
@@ -115,6 +115,9 @@ int main() {
                 std::cout << "Processed " << frameCount << " frames..." << std::endl;
             }
         }
+
+        while (!(processedFrame = stabilizer.flush()).empty())
+            writer.write(processedFrame);
 
         std::cout << "Finished processing " << frameCount << " frames for video: " << videoFile << std::endl;
 
