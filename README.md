@@ -2,7 +2,7 @@
 
 `vstab` is a real-time streaming 4-DOF video stabilization library written in dependency-free C++17. Given a live camera or file stream, it estimates inter-frame translation, rotation, and uniform scale, smooths camera jitter and pan timing irregularities over a short lookahead window, and warps cropped output frames with zero black borders and zero steady-state heap allocations.
 
-The core CPU library (`vstab_core`, aliased as `vstab`) uses only the C++17 standard library and target SIMD intrinsics—no Halide, OpenCV, Eigen, FFTW, or GPU toolkit. Optional CMake flags enable a resident CUDA pipeline (`vstab_cuda`), an OpenCV compatibility bridge and CLI tools, and Linux/Android AArch64 runtime SVE2 dispatch, while `bench/wasm.sh` builds a 213 KiB freestanding WebAssembly SIMD128 module with zero host imports.
+The core CPU library (`vstab_core`, aliased as `vstab`) uses only the C++17 standard library and target SIMD intrinsics—no Halide, OpenCV, Eigen, FFTW, or GPU toolkit. Optional CMake flags enable a resident CUDA pipeline (`vstab_cuda`), an OpenCV compatibility bridge and CLI tools, and Linux/Android AArch64 runtime SVE2 dispatch, while `bench/wasm.sh` builds a 121 KiB freestanding WebAssembly SIMD128 module with zero host imports.
 
 ## How It Works
 
@@ -13,18 +13,20 @@ The core CPU library (`vstab_core`, aliased as `vstab`) uses only the C++17 stan
 
 ## Verified Performance
 
-All measurements below run single-threaded on CPU/WASM (or on a single CUDA stream) with default `RobustLinear` smoothing (`lag = 10`, `crop_pixels = 32`, zero unsupported borders across 49,238 real 720p frames, and `maxbyte <= 1` CUDA-to-CPU pixel parity):
+All measurements below run single-threaded on CPU/WASM (or on a single CUDA stream) with default `RobustLinear` smoothing (`lag = 10`, `crop_pixels = 32`, zero unsupported borders across 49,238 real 720p and 4K frames, bit-exact cross-ISA CPU/WASM output, and `maxbyte <= 1` CUDA-to-CPU pixel parity):
 
 | Platform / Backend | Format & Resolution | Real-Video Mean | Synthetic Benchmark | Stream Working Storage |
 |---|---|---:|---:|---:|
-| AMD Zen 5 (`-march=x86-64-v4`, 1T) | `1280×720` `NV12` | — | `1,734 FPS` (`577 µs`) | `20.1 MiB` |
-| AMD Zen 5 (`-march=x86-64-v4`, 1T) | `1280×720` `BGR24` | `842 FPS` (`1,188 µs`) | `1,264 FPS` (`791 µs`) | `35.7 MiB` |
-| AMD Zen 5 (`-march=x86-64-v4`, 1T) | `1920×1080` `NV12` | — | `623 FPS` (`1,605 µs`) | `44.6 MiB` |
-| AMD Zen 5 (`-march=x86-64-v4`, 1T) | `3840×2160` `NV12` | — | `149 FPS` (`6,722 µs`) | `177.8 MiB` |
-| NVIDIA Grace (`-march=armv8-a` NEON, 1T) | `1280×720` `NV12` | `646 FPS` (`1,548 µs`) | `705 FPS` (`1,418 µs`) | `20.0 MiB` |
-| WebAssembly SIMD128 (`clang++-20`, Node, 1T) | `1280×720` `NV12` | — | `524 FPS` (`1,907 µs`) | `20.0 MiB` |
-| NVIDIA RTX PRO 6000 Blackwell (`sm_120` CUDA) | `1280×720` `BGR24` | `2,749 FPS` (`364 µs`) | `3,552 FPS` (`282 µs`) | Device-resident |
-| NVIDIA RTX PRO 6000 Blackwell (`sm_120` CUDA) | `1280×720` `NV12` | — | `3,378 FPS` (`296 µs`) | Device-resident |
+| AMD Zen 5 (`-march=native` AVX-512, 1T) | `1280×720` `NV12` | `1,113 FPS` (`898 µs`) | `1,740 FPS` (`575 µs`) | `20.1 MiB` |
+| AMD Zen 5 (`-march=native` AVX-512, 1T) | `1280×720` `BGR24` | `961 FPS` (`1,041 µs`) | `1,365 FPS` (`733 µs`) | `35.7 MiB` |
+| AMD Zen 5 (`-march=native` AVX-512, 1T) | `1920×1080` `NV12` | — | `784 FPS` (`1,275 µs`) | `44.6 MiB` |
+| AMD Zen 5 (`-march=native` AVX-512, 1T) | `3840×2160` `NV12` | `67 FPS` (`15,030 µs`) | `157 FPS` (`6,384 µs`) | `177.8 MiB` |
+| NVIDIA Grace (`-march=armv8-a` NEON, 1T) | `1280×720` `NV12` | `663 FPS` (`1,508 µs`) | `765 FPS` (`1,307 µs`) | `20.0 MiB` |
+| NVIDIA Grace (`-march=armv8-a` NEON, 1T) | `3840×2160` `NV12` | — | `77 FPS` (`13,014 µs`) | `177.5 MiB` |
+| WebAssembly SIMD128 (`clang++-20`, Node, 1T) | `1280×720` `NV12` | — | `703 FPS` (`1,422 µs`) | `20.0 MiB` |
+| NVIDIA RTX PRO 6000 Blackwell (`sm_120` CUDA) | `1280×720` `BGR24` | `5,642 FPS` (`177 µs`) | `7,110 FPS` (`141 µs`) | `44.2 MiB` device-resident |
+| NVIDIA RTX PRO 6000 Blackwell (`sm_120` CUDA) | `1280×720` `NV12` | `5,663 FPS` (`177 µs`) | `6,885 FPS` (`145 µs`) | `22.9 MiB` device-resident |
+| NVIDIA RTX PRO 6000 Blackwell (`sm_120` CUDA) | `3840×2160` `NV12` | `1,819 FPS` (`550 µs`) | `3,099 FPS` (`323 µs`) | `166.1 MiB` device-resident |
 
 ## Quick Start (Streaming C++17 API)
 
@@ -68,7 +70,7 @@ build/vstab_bench 120
 
 Select target SIMD flags at configure time:
 - **x86-64 AVX2:** `-DCMAKE_CXX_FLAGS="-march=x86-64-v3"`
-- **x86-64 AVX-512:** `-DCMAKE_CXX_FLAGS="-march=x86-64-v4 -mprefer-vector-width=512"`
+- **x86-64 AVX-512:** `-DCMAKE_CXX_FLAGS="-march=x86-64-v4 -mprefer-vector-width=512"` (or `-march=native -mprefer-vector-width=512` on Zen 4/5 and Ice Lake+ for AVX-512 VBMI)
 - **Linux AArch64 baseline NEON:** `-DCMAKE_CXX_FLAGS="-march=armv8-a"` (add `-DVSTAB_SVE2=ON` to compile runtime SVE2 dispatch for the column-maximum kernel while keeping all other translation units at baseline `ARMv8.0-A`)
 - **OpenCV bridge & CLI demos:** `-DVSTAB_BUILD_OPENCV_DEMOS=ON` builds `imgproc`, five CLI utilities (`align_test`, `video_test`, `eval_jitter`, `grid_search_smoother`, `grid_search_align`), and seven additional regression suites
 - **Sanitizers:** `-DENABLE_SANITIZERS=ON` enables AddressSanitizer and UndefinedBehaviorSanitizer on Linux CPU builds

@@ -1,4 +1,5 @@
 #include "vstab_cuda.hpp"
+#include <cooperative_groups.h>
 #include "../path.hpp"
 #include <stdexcept>
 #include <algorithm>
@@ -36,7 +37,7 @@ struct State {
     int peaks[Peaks][Blocks];
     Motion seed, accum;
     Motion hist[16];
-    int valid[16], seeded, changed[2];
+    int valid[16], seeded, changed[2], sequence;
 };
 __device__ Motion compose(Motion u, Motion v) {
     return {(1 + v.a) * (1 + u.a) - v.b * u.b - 1, (1 + v.a) * u.b + v.b * (1 + u.a),
@@ -50,16 +51,22 @@ __device__ Motion inverse(Motion t) {
     double a = 1 + t.a, b = t.b, d = 1 / (a * a + b * b);
     return {a * d - 1, -b * d, (-a * t.x - b * t.y) * d, (b * t.x - a * t.y) * d};
 }
-__device__ double displacement(Motion p, Motion q, int w, int h, int edge) {
+__device__ double displacement2(Motion p, Motion q, int w, int h, int edge) {
     double a = p.a - q.a, b = p.b - q.b, tx = p.x - q.x, ty = p.y - q.y, m = 0;
     for (int k = 0; k < 4; ++k) {
         double x = (k & 1) ? w * .5 - edge : -w * .5, y = (k & 2) ? h * .5 - edge : -h * .5;
         double dx = tx + a * x - b * y, dy = ty + b * x + a * y;
         m = fmax(m, dx * dx + dy * dy);
     }
-    return sqrt(m);
+    return m;
 }
-__global__ void ingest(Image in, Image owned, Format format, const __grid_constant__ Level l, int idx) {
+__global__ void ingest(Image in, Image owned, Format format, const __grid_constant__ Level l,
+                       State* state, int seq) {
+    int idx = seq & 1;
+    if (!threadIdx.x && !threadIdx.y && !blockIdx.x && !blockIdx.y) {
+        state->changed[idx] = 0;
+        state->sequence = seq;
+    }
     int x = blockIdx.x * 16 + threadIdx.x, y = blockIdx.y * 16 + threadIdx.y;
     if (x >= l.w || y >= l.h)
         return;
@@ -80,31 +87,30 @@ __global__ void ingest(Image in, Image owned, Format format, const __grid_consta
     }
     l.p[idx][y * l.pitch[idx] + x] = gray;
 }
-// The outer two coefficients sum to 5/16 on each side of the center.
-// Texture interpolation combines each pair, reducing 25 taps to nine.
+// Separable integer 1:4:6:4:1 with replicated edges. The vertical
+// intermediate is <=4080 and the horizontal numerator is <=65280.
 __global__ void down(const __grid_constant__ Level src, const __grid_constant__ Level dst, int idx,
                      State* s) {
-    int x = blockIdx.x * 16 + threadIdx.x, y = blockIdx.y * 16 + threadIdx.y;
+    __shared__ int strip[16][35];
+    int u = threadIdx.x, v = threadIdx.y;
+    int x = blockIdx.x * 16 + u, y = blockIdx.y * 16 + v;
     bool changed = false;
-    if (x < dst.w && y < dst.h) {
-        auto* a = src.p[idx] + 2 * y * src.pitch[idx] + 2 * x;
-        auto* b = a + src.pitch[idx];
-        int p = src.p[idx][0];
-        changed = a[0] != p || a[1] != p || b[0] != p || b[1] != p;
+    for (int k = u; k < 35; k += 16) {
+        int col = min(max(int(blockIdx.x) * 32 + k - 2, 0), src.w - 1);
+        auto get = [&](int j) {
+            return int(src.p[idx][min(max(2 * y + j, 0), src.h - 1) * src.pitch[idx] + col]);
+        };
+        int a = get(-2), b = get(-1), c = get(0), d = get(1), e = get(2);
+        int ref = src.p[idx][0];
+        changed |= a != ref || b != ref || c != ref || d != ref || e != ref;
+        strip[v][k] = a + e + 4 * (b + d) + 6 * c;
     }
-    if (__syncthreads_or(changed) && !threadIdx.x && !threadIdx.y)
+    if (__syncthreads_or(changed) && !u && !v)
         atomicExch(&s->changed[idx], 1);
-    if (x >= dst.w || y >= dst.h)
-        return;
-    float sum = 0;
-#pragma unroll
-    for (int j = -1; j <= 1; ++j) {
-#pragma unroll
-        for (int i = -1; i <= 1; ++i)
-            sum += (i ? 5 : 6) * (j ? 5 : 6) *
-                   tex2D<float>(src.tex[idx], 2 * x + .5f + 1.2f * i, 2 * y + .5f + 1.2f * j);
+    if (x < dst.w && y < dst.h) {
+        auto* t = strip[v] + 2 * u;
+        dst.p[idx][dst.pitch[idx] * y + x] = (t[0] + t[4] + 4 * (t[1] + t[3]) + 6 * t[2]) >> 8;
     }
-    dst.p[idx][dst.pitch[idx] * y + x] = Byte(fminf(255, sum * (255.f / 256) + .0001f));
 }
 __device__ int at(Level l, int x, int y) {
     return l.p[1][min(max(0, y), l.h - 1) * l.pitch[1] + min(max(0, x), l.w - 1)];
@@ -142,7 +148,18 @@ __global__ void features(Level l) {
 }
 // The extra 64 columns preserve background texture when a foreground
 // vehicle dominates the central 256 columns. Use a mixed-radix full grid.
-__device__ int reflect(int x, int n) { return x < 0 ? -x : x >= n ? 2 * n - 2 - x : x; }
+// Isotropic sample spacing in level-2 pixels. Zero-pad the unused
+// frequency-grid extent and reflect the filter halo at the image edge.
+__device__ float spacing(int w, int h) { return fmaxf(float(w) / W, float(h) / H); }
+__device__ int reflect(int x, int n) {
+    if (n <= 1)
+        return 0;
+    if (n <= 26)
+        x %= 2 * (n - 1);
+    if (x < 0)
+        x = -x;
+    return x >= n ? 2 * n - 2 - x : x;
+}
 __device__ float bell(int x) {
     return x == 0 ? .25603834f : abs(x) == 1 ? .21061139f : abs(x) == 2 ? .11722289f : .04414655f;
 }
@@ -150,9 +167,18 @@ __global__ void normalize(Tex tex, int w, int h, float2* out) {
     __shared__ float pix[36][36], low[36][30], hp[30][30];
     int x = blockIdx.x * 16, y = blockIdx.y * 16;
     int id = threadIdx.y * 16 + threadIdx.x;
+    float scale = spacing(w, h);
+    int nx = min(W, max(1, __float2int_rn(w / scale)));
+    int ny = min(H, max(1, __float2int_rn(h / scale)));
+    if (x >= nx || y >= ny) {
+        if (y + int(threadIdx.y) < H)
+            out[(y + threadIdx.y) * W + x + threadIdx.x] = make_float2(0, 0);
+        return;
+    }
     for (int i = id; i < 1296; i += 256) {
         int u = i % 36, v = i / 36;
-        float a = (reflect(x + u - 10, W) + .5f) * w / W, b = (reflect(y + v - 10, H) + .5f) * h / H;
+        float a = (reflect(x + u - 10, nx) + .5f) * scale;
+        float b = (reflect(y + v - 10, ny) + .5f) * scale;
         pix[v][u] = 255 * tex2D<float>(tex, a, b);
     }
     __syncthreads();
@@ -174,14 +200,34 @@ __global__ void normalize(Tex tex, int w, int h, float2* out) {
         hp[v][u] = pix[v + 3][u + 3] - sum;
     }
     __syncthreads();
-    int u = threadIdx.x, v = threadIdx.y;
-    if (x + u >= W || y + v >= H)
-        return;
-    float ss = 225;
-    for (int j = 0; j < 15; ++j)
-        for (int i = 0; i < 15; ++i)
-            ss += hp[v + j][u + i] * hp[v + j][u + i];
-    out[(y + v) * W + x + u] = make_float2(15 * hp[v + 7][u + 7] * rsqrtf(ss), 0);
+    // Each warp scans one 30-sample row. Reuse low for the 16 window
+    // sums, then repeat down columns. Padded lanes join every shuffle.
+    int lane = id & 31, warp = id >> 5;
+    auto window = [=](float value) {
+#pragma unroll
+        for (int j = 1; j < 32; j *= 2) {
+            float t = __shfl_up_sync(~0u, value, j);
+            if (lane >= j)
+                value += t;
+        }
+        float before = __shfl_up_sync(~0u, value, 15);
+        return lane == 14 ? value : value - before;
+    };
+    for (int j = warp; j < 30; j += 8) {
+        float p = lane < 30 ? hp[j][lane] : 0;
+        float t = window(p * p);
+        if (lane >= 14 && lane < 30)
+            low[j][lane - 14] = t;
+    }
+    __syncthreads();
+    for (int i = warp; i < 16; i += 8) {
+        float ss = window(lane < 30 ? low[lane][i] : 0);
+        int j = lane - 14;
+        if (j >= 0 && j < 16 && y + j < H) {
+            float r = x + i < nx && y + j < ny ? hp[j + 7][i + 7] : 0;
+            out[(y + j) * W + x + i] = make_float2(15 * r * rsqrtf(225 + fmaxf(ss, 0)), 0);
+        }
+    }
 }
 __device__ float2 mul(float2 a, float2 b) {
     return make_float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -273,7 +319,8 @@ __global__ void localMaxima(const float2* corr, State* state) {
     }
 }
 
-__global__ void peak(const float2* corr, State* s, const __grid_constant__ Level l, int seq) {
+__global__ void peak(const float2* corr, State* s, const __grid_constant__ Level l) {
+    int seq = s->sequence;
     __shared__ int temp[8], pos[Peaks];
     __shared__ float2 shifts[8];
     __shared__ float scores[8], strength[8];
@@ -306,9 +353,10 @@ __global__ void peak(const float2* corr, State* s, const __grid_constant__ Level
         bool stable = mass > 1e-5f * N && fabsf(dx) <= 2.5f * mass && fabsf(dy) <= 2.5f * mass;
         strength[k] = p >= 0 && stable ? mass / N : 0;
         float m = k == Peaks ? 1.f : k == Peaks + 1 ? 2.f : .5f;
-        shifts[k] = k < Peaks ? make_float2(remainderf(x + (stable ? dx / mass : 0), W) * l.w / W,
-                                            remainderf(y + (stable ? dy / mass : 0), H) * l.h / H)
-                              : make_float2(m * px, m * py);
+        shifts[k] = k < Peaks
+                        ? make_float2(remainderf(x + (stable ? dx / mass : 0), W) * spacing(l.w, l.h),
+                                      remainderf(y + (stable ? dy / mass : 0), H) * spacing(l.w, l.h))
+                        : make_float2(m * px, m * py);
     }
     __syncthreads();
     // One warp evaluates 32 samples in each of the sixteen tiles.
@@ -389,66 +437,138 @@ __device__ float warpSum(float v) {
         v += __shfl_down_sync(~0u, v, i);
     return v;
 }
+// One cluster cooperates on a solve. Rank zero owns the shared state.
+// Older targets execute the same reductions with one block.
+constexpr int SolveBlocks = 4;
+constexpr int WarpSlots = SolveBlocks * Threads / 32;
+struct Workspace {
+    int hist[512], cut[2], stop;
+    float partial[10 * WarpSlots];
+    double sums[10], h[4][4];
+    Motion cur;
+};
+__device__ __forceinline__ Workspace* owner(Workspace* local) {
+#if __CUDA_ARCH__ >= 900
+    if (gridDim.x > 1)
+        return cooperative_groups::this_cluster().map_shared_rank(local, 0);
+#endif
+    return local;
+}
+__device__ __forceinline__ void syncSolve() {
+#if __CUDA_ARCH__ >= 900
+    if (gridDim.x > 1) {
+        cooperative_groups::this_cluster().sync();
+        return;
+    }
+#endif
+    __syncthreads();
+}
 __device__ void reduce(float* part, int k, float v) {
     v = warpSum(v);
     if (!(threadIdx.x % 32))
-        part[k * 8 + threadIdx.x / 32] = v;
+        part[k * WarpSlots + 8 * blockIdx.x + threadIdx.x / 32] = v;
 }
-__device__ double total(const float* part, int k) {
-    double d = 0;
-    for (int i = 0; i < 8; ++i)
-        d += part[8 * k + i];
-    return d;
+// Stable slots for each warp. No scheduling-dependent floating atomics.
+template <int N> __device__ __forceinline__ void collect(Workspace& w, int tid) {
+    syncSolve();
+    for (int k = tid / 32; k < N; k += gridDim.x * 8) {
+        int lane = tid & 31;
+        double sum = lane < 8 * gridDim.x ? w.partial[k * WarpSlots + lane] : 0;
+        for (int j = 16; j; j /= 2)
+            sum += __shfl_down_sync(~0u, sum, j);
+        if (!lane)
+            w.sums[k] = sum;
+    }
+    syncSolve();
 }
-// A single block owns the solve from seed through finest refinement. The
-// per-level histogram selects the lower fraction by integer residual, including
-// ties at the cutoff. H has a zero xy translation cross term.
+__device__ double total(const Workspace& w, int k) { return w.sums[k]; }
 __device__ __forceinline__ void refine(const Pyramid& pyr, State* state, int seq, Feature* selected,
                                        float fraction) {
-    __shared__ int hist[512], cut[2], n, stop;
-    __shared__ float partial[10 * 8];
-    __shared__ double h[4][8];
-    __shared__ Motion cur;
-    int tid = threadIdx.x, idx = seq & 1, slot = seq & 15;
+    __shared__ Workspace local;
+    // Keep up to three features per lane resident across all iterations.
+    // Larger levels use the preallocated global overflow buffer.
+    __shared__ Feature cache[3 * Threads];
+    auto& shared = *owner(&local);
+    auto* hist = shared.hist;
+    auto* cut = shared.cut;
+    auto* partial = shared.partial;
+    auto& stop = shared.stop;
+    auto& h = shared.h;
+    auto& cur = shared.cur;
+    int tid = blockIdx.x * Threads + threadIdx.x, idx = seq & 1, slot = seq & 15;
+    int stride = gridDim.x * Threads;
+    syncSolve();
     if (!tid) {
         state->valid[slot] = 0;
         state->hist[slot] = {};
         cur = state->seeded ? state->seed : Motion{};
     }
-    __syncthreads();
+    syncSolve();
     if (!state->changed[0] || !state->changed[1])
         return;
     for (int level = state->seeded ? 2 : pyr.count - 1; level >= 0; --level) {
         Level l = pyr.l[level];
         Motion start = cur;
-        hist[tid] = hist[tid + 256] = 0;
+        double invWidth = 1. / l.w;
+        if (tid < 256)
+            hist[tid] = hist[tid + 256] = 0;
         int used = 0;
-        __syncthreads();
-        for (int i = tid; i < 2 * l.n; i += Threads) {
-            int z = min(255, int(fabsf(residual(l.pts[i], start, l))));
-            atomicAdd(hist + 256 * (i >= l.n) + z, 1);
+        syncSolve();
+        auto slotFor = [&](int i, int k) -> Feature& {
+            return k < 3 ? cache[k * Threads + threadIdx.x] : selected[i];
+        };
+        for (int i = tid, k = 0; i < 2 * l.n; i += stride, ++k) {
+            Feature f = l.pts[i];
+            int z = min(255, int(fabsf(residual(f, start, l))));
+            // x <= 8191. Cache the residual bin in unused coordinate bits
+            // until selection replaces it with the point's axis.
+            f.x |= z << 16;
+            slotFor(i, k) = f;
+            int bin = 256 * (i >= l.n) + z;
+#if __CUDA_ARCH__ >= 700
+            unsigned peers = __match_any_sync(__activemask(), bin);
+            if (int(threadIdx.x % 32) == __ffs(peers) - 1)
+                atomicAdd(hist + bin, __popc(peers));
+#else
+            atomicAdd(hist + bin, 1);
+#endif
         }
-        __syncthreads();
-        if (tid < 2) {
-            int sum = 0;
-            for (int i = 0; i < 256; ++i) {
-                sum += hist[tid * 256 + i];
-                if (sum >= int((level ? fraction : fraction * (86.f / 77.f)) * l.n)) {
-                    cut[tid] = i;
-                    break;
-                }
+        syncSolve();
+        if (tid < 64) {
+            int axis = tid / 32, lane = tid % 32, count = 0;
+            int* bins = hist + axis * 256 + lane * 8;
+#pragma unroll
+            for (int j = 0; j < 8; ++j)
+                count += bins[j];
+            int sum = count;
+            for (int j = 1; j < 32; j *= 2) {
+                int v = __shfl_up_sync(~0u, sum, j);
+                if (lane >= j)
+                    sum += v;
+            }
+            int target = int((level ? fraction : fraction * (86.f / 77.f)) * l.n);
+            if (sum >= target && sum - count < target) {
+                sum -= count;
+                for (int i = 0; i < 8; ++i)
+                    if ((sum += bins[i]) >= target) {
+                        cut[axis] = lane * 8 + i;
+                        break;
+                    }
             }
         }
-        __syncthreads();
+        syncSolve();
         float aa = 0, ab = 0, bb = 0, ax = 0, ay = 0, bx = 0, by = 0, xx = 0, yy = 0;
-        for (int i = tid; i < 2 * l.n; i += Threads) {
-            Feature f = l.pts[i];
+        for (int i = tid, k = 0; i < 2 * l.n; i += stride, ++k) {
+            auto& dst = slotFor(i, k);
+            Feature f = dst;
             int axis = i >= l.n;
             // Stable slots make floating-point reduction order independent
             // of warp scheduling. Rejected lanes keep a zero sentinel.
-            selected[i].grad = 0;
-            if (int(fabsf(residual(f, start, l))) > cut[axis] || !f.grad)
+            if ((f.x >> 16) > cut[axis] || !f.grad) {
+                dst = {};
                 continue;
+            }
+            f.x &= 65535;
             ++used;
             float w = level ? 1024 / (1024 + f.grad * f.grad) : 4096 / (4096 + f.grad * f.grad);
             aa += w * f.ja * f.ja;
@@ -469,7 +589,7 @@ __device__ __forceinline__ void refine(const Pyramid& pyr, State* state, int seq
             f.jb *= w;
             if (axis)
                 f.x |= 1 << 20;
-            selected[i] = f;
+            dst = f;
         }
         reduce(partial, 0, aa);
         reduce(partial, 1, ab);
@@ -481,86 +601,109 @@ __device__ __forceinline__ void refine(const Pyramid& pyr, State* state, int seq
         reduce(partial, 7, xx);
         reduce(partial, 8, yy);
         reduce(partial, 9, used);
-        __syncthreads();
+        collect<10>(shared, tid);
         if (!tid) {
-            h[0][0] = total(partial, 0);
-            h[0][1] = h[1][0] = total(partial, 1);
-            h[1][1] = total(partial, 2);
-            h[0][2] = h[2][0] = total(partial, 3);
-            h[0][3] = h[3][0] = total(partial, 4);
-            h[1][2] = h[2][1] = total(partial, 5);
-            h[1][3] = h[3][1] = total(partial, 6);
-            h[2][2] = total(partial, 7);
-            h[3][3] = total(partial, 8);
-            h[2][3] = h[3][2] = 0;
-            n = 2 * l.n;
-            stop = total(partial, 9) < 16;
-            for (int r = 0; r < 4; ++r)
-                for (int k = 0; k < 4; ++k)
-                    h[r][k + 4] = (r == k);
-            for (int r = 0; r < 4; ++r) {
-                double d = h[r][r];
-                if (d <= 1e-9) {
-                    stop = 1;
-                    break;
-                }
-                for (int k = 0; k < 8; ++k)
-                    h[r][k] /= d;
-                for (int j = 0; j < 4; ++j)
-                    if (j != r) {
-                        double f = h[j][r];
-                        for (int k = 0; k < 8; ++k)
-                            h[j][k] -= f * h[r][k];
-                    }
-            }
+            // Invert [A B; B' C] by its 2x2 Schur complement. Check
+            // the four elimination pivots in the original order.
+            double a = shared.sums[0], b = shared.sums[1], c = shared.sums[2];
+            double x = shared.sums[3], y = shared.sums[4], z = shared.sums[5], w = shared.sums[6];
+            double det = a * c - b * b;
+            double inv = det > 0 ? 1. / det : 0.;
+            double m = c * inv, r = -b * inv, n = a * inv;
+            double u = m * x + r * z, v = m * y + r * w, p = r * x + n * z, q = r * y + n * w;
+            double f = shared.sums[7] - x * u - z * p, g = -x * v - z * q,
+                   j = shared.sums[8] - y * v - w * q;
+            double area = f * j - g * g;
+            stop = shared.sums[9] < 16 || !(a > 1e-9 && det > a * 1e-9 && f > 1e-9 && area > f * 1e-9);
+            double scale = area > 0 ? 1. / area : 0.;
+            double F = j * scale, G = -g * scale, J = f * scale;
+            double t = u * F + v * G, o = u * G + v * J, e = p * F + q * G, i = p * G + q * J;
+            h[0][0] = m + t * u + o * v;
+            h[0][1] = h[1][0] = r + t * p + o * q;
+            h[1][1] = n + e * p + i * q;
+            h[0][2] = h[2][0] = -t;
+            h[0][3] = h[3][0] = -o;
+            h[1][2] = h[2][1] = -e;
+            h[1][3] = h[3][1] = -i;
+            h[2][2] = F;
+            h[2][3] = h[3][2] = G;
+            h[3][3] = J;
         }
-        __syncthreads();
+        syncSolve();
         if (stop)
             return;
+        // Cache the common case in registers. Issue independent texture
+        // requests before reducing any of their residuals.
+        Feature f0 = tid < 2 * l.n ? cache[threadIdx.x] : Feature{};
+        Feature f1 = tid + stride < 2 * l.n ? cache[threadIdx.x + Threads] : Feature{};
+        Feature f2 = tid + 2 * stride < 2 * l.n ? cache[threadIdx.x + 2 * Threads] : Feature{};
         for (int it = 0; it < 96; ++it) {
             float a = 0, b = 0, x = 0, y = 0;
             Motion prev = cur;
-            for (int i = tid; i < n; i += Threads) {
-                if (!selected[i].grad)
-                    continue;
-                Feature f = selected[i];
-                bool axis = f.x >> 20;
-                f.x &= (1 << 20) - 1;
-                float d = residual(f, prev, l);
+            auto sample = [&](Feature f) {
+                f.x &= 65535;
+                return residual(f, prev, l);
+            };
+            auto add = [&](Feature f, float d) {
                 a += f.ja * d;
                 b += f.jb * d;
-                if (axis)
+                if (f.x >> 20)
                     y += f.grad * d;
                 else
                     x += f.grad * d;
+            };
+            float d0 = sample(f0), d1 = sample(f1), d2 = sample(f2);
+            add(f0, d0);
+            add(f1, d1);
+            add(f2, d2);
+            for (int i = tid + 3 * stride; i < 2 * l.n; i += stride) {
+                Feature f = selected[i];
+                if (f.grad)
+                    add(f, sample(f));
             }
             reduce(partial, 0, a);
             reduce(partial, 1, b);
             reduce(partial, 2, x);
             reduce(partial, 3, y);
-            __syncthreads();
+            syncSolve();
+            // All four totals and the update live on the owner SM.
+            if (blockIdx.x == 0) {
+                if (tid < 128) {
+                    int k = tid / 32, lane = tid & 31;
+                    double sum = lane < 8 * gridDim.x ? local.partial[k * WarpSlots + lane] : 0;
+                    for (int j = 16; j; j /= 2)
+                        sum += __shfl_down_sync(~0u, sum, j);
+                    if (!lane)
+                        local.sums[k] = sum;
+                }
+                __syncthreads();
+            }
             if (!tid) {
                 auto dt = [&](int k) {
-                    return h[k][4] * total(partial, 0) + h[k][5] * total(partial, 1) +
-                           h[k][6] * total(partial, 2) + h[k][7] * total(partial, 3);
+                    return h[k][0] * total(shared, 0) + h[k][1] * total(shared, 1) +
+                           h[k][2] * total(shared, 2) + h[k][3] * total(shared, 3);
                 };
-                cur = compose({dt(0) / l.w, dt(1) / l.w, dt(2), dt(3)}, prev);
-                stop = displacement(cur, prev, l.w, l.h, 1) < .02;
+                cur = compose({dt(0) * invWidth, dt(1) * invWidth, dt(2), dt(3)}, prev);
+                stop = displacement2(cur, prev, l.w, l.h, 1) < .02 * .02;
             }
-            __syncthreads();
+            syncSolve();
             if (stop)
                 break;
         }
-        if (!stop || displacement(cur, start, l.w, l.h, 1) > 10)
+        syncSolve();
+        if (!tid)
+            stop = !stop || displacement2(cur, start, l.w, l.h, 1) > 100;
+        syncSolve();
+        if (stop)
             return;
-        __syncthreads();
+        syncSolve();
         if (!tid && level) {
             auto finer = pyr.l[level - 1];
             double dx = .5 * finer.w - l.w, dy = .5 * finer.h - l.h;
             cur.x = 2 * cur.x + cur.a * dx - cur.b * dy;
             cur.y = 2 * cur.y + cur.b * dx + cur.a * dy;
         }
-        __syncthreads();
+        syncSolve();
     }
     if (!tid) {
         auto t = idx ? inverse(cur) : cur;
@@ -571,17 +714,14 @@ __device__ __forceinline__ void refine(const Pyramid& pyr, State* state, int seq
     }
 }
 
-__global__ void solve(const __grid_constant__ Pyramid pyr, State* state, int seq, Feature* selected) {
-    __shared__ int done;
+__global__ void solve(const __grid_constant__ Pyramid pyr, State* state, Feature* selected) {
+    int seq = state->sequence;
     // Retry a rejected solve with more conservative trimming. Neither the
     // convergence test nor the per-level displacement bound is relaxed.
     for (int pass = 0; pass < 2; ++pass) {
         refine(pyr, state, seq, selected, pass ? .6f : .77f);
-        __syncthreads();
-        if (!threadIdx.x)
-            done = state->valid[seq & 15];
-        __syncthreads();
-        if (done)
+        syncSolve();
+        if (state->valid[seq & 15])
             break;
     }
 }
@@ -625,8 +765,6 @@ __device__ double interior(const double* data) {
 }
 __device__ double fit(double* a, double* b, int n, int center, double lambda, bool robust) {
     if (!robust) {
-        if (n == 16 && center == 5 && lambda == 4)
-            return interior(a);
         for (int i = 0; i < n; ++i)
             b[i] = a[i];
         for (int k = 0; k < 100; ++k) {
@@ -671,21 +809,68 @@ __device__ double fit(double* a, double* b, int n, int center, double lambda, bo
     }
     return (xx * y - x * xy) / (m * xx - x * x);
 }
-__global__ void control(State* s, int index, int latest, int w, int h, bool robust, bool nv,
-                        Result* output) {
+// One half-warp per component for the complete RobustLinear window.
+// Both eight-lane halves get the same lagged differences.
+template <int Size> __device__ double orderedMedian(double v, int lane) {
+    constexpr unsigned mask = 0xffff;
+#pragma unroll
+    for (int width = 2; width <= Size; width *= 2) {
+#pragma unroll
+        for (int j = width / 2; j; j /= 2) {
+            double other = __shfl_xor_sync(mask, v, j, Size);
+            bool high = ((lane & j) != 0) != ((lane & width) != 0);
+            v = high ? fmax(v, other) : fmin(v, other);
+        }
+    }
+    return .5 * (__shfl_sync(mask, v, Size / 2 - 1, Size) + __shfl_sync(mask, v, Size / 2, Size));
+}
+__device__ double robustInterior(double a, int lane, double scale) {
+    constexpr unsigned mask = 0xffff;
+    double other = __shfl_xor_sync(mask, a, 8, 16);
+    double slope = orderedMedian<8>(lane < 8 ? other - a : a - other, lane) / 8;
+    double offset = orderedMedian<16>(a - slope * lane, lane);
+    double error = a - offset - slope * lane;
+    double mad = fmax(scale, orderedMedian<16>(fabs(error), lane));
+    double t = lane - 5, w = exp(-t * t / 18);
+    double v = a - fmin(1., fmax(0., (fabs(error) / mad - 3) * .5)) * error;
+    auto sum = [](double d) {
+#pragma unroll
+        for (int i = 8; i; i /= 2)
+            d += __shfl_down_sync(0xffff, d, i, 16);
+        return d;
+    };
+    double m = sum(w), x = sum(w * t), xx = sum(w * t * t), y = sum(w * v), xy = sum(w * v * t);
+    return (xx * y - x * xy) / (m * xx - x * x);
+}
+template <bool Robust>
+__global__ void control(State* s, int index, int latest, int w, int h, bool nv, Result* output) {
     __shared__ double data[4][16], work[4][16], result[4];
-    int k = threadIdx.x, lo = index, hi = index;
+    int k = threadIdx.x / 32, lane = threadIdx.x % 32, lo = index, hi = index;
     while (lo > max(0, index - 5) && s->valid[(lo - 1) & 15])
         --lo;
     while (hi < min(latest, index + 10) && s->valid[(hi + 1) & 15])
         ++hi;
-    for (int i = lo; i <= hi; ++i) {
-        auto v = s->hist[i & 15];
-        data[k][i - lo] = k == 0 ? v.a : k == 1 ? v.b : k == 2 ? v.x : v.y;
+    int n = hi - lo + 1;
+    double lambda = Robust && k < 2 ? 8. / w : 4.;
+    if (lane < n) {
+        auto v = s->hist[(lo + lane) & 15];
+        double a = k == 0 ? v.a : k == 1 ? v.b : k == 2 ? v.x : v.y;
+        if (Robust && n == 16) {
+            double fitValue = robustInterior(a, lane, lambda);
+            if (!lane)
+                result[k] = fitValue;
+        } else
+            data[k][lane] = a;
     }
-    result[k] = fit(data[k], work[k], hi - lo + 1, index - lo, robust && k < 2 ? 8. / w : 4., robust);
+    __syncwarp();
+    if (!lane && !(Robust && n == 16)) {
+        if (!Robust && n == 16)
+            result[k] = interior(data[k]);
+        else
+            result[k] = fit(data[k], work[k], n, index - lo, lambda, Robust);
+    }
     __syncthreads();
-    if (k)
+    if (threadIdx.x)
         return;
     Motion t = s->hist[index & 15], sm{result[0], result[1], result[2], result[3]};
     int valid = s->valid[index & 15] && invertible(sm);
@@ -703,7 +888,7 @@ __global__ void control(State* s, int index, int latest, int w, int h, bool robu
             valid = 0;
             pull = {};
         }
-        double disp = displacement(pull, {}, w, h, 0);
+        double disp = sqrt(displacement2(pull, {}, w, h, 0));
         double decay = plan.recoil ? 1 : .9 - .2 * fmin(1., fmax(0., (disp - 48) / 16));
         for (int plane = 0; plane <= int(nv); ++plane)
             for (int j = 0; j < 4; ++j) {
@@ -711,13 +896,13 @@ __global__ void control(State* s, int index, int latest, int w, int h, bool robu
                 double x = (j & 1) ? X - 32 : 32, y = (j & 2) ? Y - 32 : 32;
                 double u = x + inset - .5 * w, v = y + inset - .5 * h;
                 double dx = pull.a * u - pull.b * v + pull.x, dy = pull.b * u + pull.a * v + pull.y;
-                if (dx < 0)
+                if (dx * decay < -x)
                     decay = fmin(decay, -x / dx);
-                if (dx > 0)
+                if (dx * decay > X - x)
                     decay = fmin(decay, (X - x) / dx);
-                if (dy < 0)
+                if (dy * decay < -y)
                     decay = fmin(decay, -y / dy);
-                if (dy > 0)
+                if (dy * decay > Y - y)
                     decay = fmin(decay, (Y - y) / dy);
             }
         pull = {pull.a * decay, pull.b * decay, pull.x * decay, pull.y * decay};
@@ -733,16 +918,26 @@ __device__ Byte pixel(float v) { return Byte(min(255, int(255 * v + .5f))); }
 template <int Channels> __global__ void render(Tex tex, Image dst, int w, int h, State* state) {
     constexpr int c = Channels == 2 ? 16 : 32;
     int x = blockIdx.x * 16 + threadIdx.x, y = blockIdx.y * 16 + threadIdx.y;
+    // Compute each double-precision Q10 term once per row or column.
+    __shared__ int2 column[16], row[16];
+    if (!threadIdx.y) {
+        auto m = state->accum;
+        if constexpr (Channels == 2) {
+            m.x = .5 * m.x + .25 * (m.a - m.b);
+            m.y = .5 * m.y + .25 * (m.b + m.a);
+        }
+        double tx = m.x - .5 * w * m.a + .5 * h * m.b, ty = m.y - .5 * h * m.a - .5 * w * m.b;
+        int j = threadIdx.x;
+        column[j] = make_int2(__double2int_rn(1024 * (1 + m.a) * (x + c)),
+                              __double2int_rn(1024 * m.b * (x + c)));
+        row[j] = make_int2(__double2int_rn(1024 * (tx - m.b * (y + j + c))),
+                           __double2int_rn(1024 * (ty + (1 + m.a) * (y + j + c))));
+    }
+    __syncthreads();
     if (x >= w - 2 * c || y >= h - 2 * c)
         return;
-    auto m = state->accum;
-    if constexpr (Channels == 2) {
-        m.x = .5 * m.x + .25 * (m.a - m.b);
-        m.y = .5 * m.y + .25 * (m.b + m.a);
-    }
-    double tx = m.x - .5 * w * m.a + .5 * h * m.b, ty = m.y - .5 * h * m.a - .5 * w * m.b;
-    int rx = __double2int_rn(1024 * (tx - m.b * (y + c))) + __double2int_rn(1024 * (1 + m.a) * (x + c));
-    int ry = __double2int_rn(1024 * (ty + (1 + m.a) * (y + c))) + __double2int_rn(1024 * m.b * (x + c));
+    auto top = column[threadIdx.x], left = row[threadIdx.y];
+    int rx = top.x + left.x, ry = top.y + left.y;
     float u = ((rx + 16) >> 5) / 32.f + .5f, v = ((ry + 16) >> 5) / 32.f + .5f;
     auto* p = dst.data + y * dst.pitch + Channels * x;
     if constexpr (Channels == 1)
@@ -776,7 +971,12 @@ struct Pipeline::Impl {
     Tex raw[11]{}, chroma[11]{};
     float2 *freq[2], *a, *b;
     Feature* selected;
+    cudaGraphExec_t graph[2]{};
+    int blocks = 1;
     ~Impl() {
+        for (auto g : graph)
+            if (g)
+                cudaGraphExecDestroy(g);
         for (auto t : textures)
             cudaDestroyTextureObject(t);
         for (auto p : allocated)
@@ -841,6 +1041,7 @@ struct Pipeline::Impl {
         b = buffer<float2>(N);
         for (auto& p : freq)
             p = buffer<float2>(N);
+        setupGraphs();
     }
     static dim3 grid(int x, int y) { return dim3((x + 15) / 16, (y + 15) / 16); }
     void validate(Image img, int width) {
@@ -855,11 +1056,80 @@ struct Pipeline::Impl {
         if (events)
             check(cudaEventRecord(events->stamp[i], stream));
     }
+    void launchSolve(cudaStream_t queue) {
+#if CUDART_VERSION >= 12000
+        if (blocks > 1) {
+            cudaLaunchConfig_t config{};
+            config.gridDim = dim3(blocks);
+            config.blockDim = dim3(Threads);
+            config.stream = queue;
+            cudaLaunchAttribute attr{};
+            attr.id = cudaLaunchAttributeClusterDimension;
+            attr.val.clusterDim.x = blocks;
+            attr.val.clusterDim.y = attr.val.clusterDim.z = 1;
+            config.attrs = &attr;
+            config.numAttrs = 1;
+            check(cudaLaunchKernelEx(&config, solve, pyr, state, selected));
+            return;
+        }
+#endif
+        solve<<<1, Threads, 0, queue>>>(pyr, state, selected);
+    }
+    void setupGraphs() {
+#if CUDART_VERSION >= 12000
+        cudaFuncAttributes fn{};
+        check(cudaFuncGetAttributes(&fn, solve));
+        if (fn.binaryVersion >= 90 && fn.ptxVersion >= 90) {
+            cudaLaunchConfig_t cfg{};
+            cfg.gridDim = dim3(SolveBlocks);
+            cfg.blockDim = dim3(Threads);
+            int limit = 0;
+            check(cudaOccupancyMaxPotentialClusterSize(&limit, solve, &cfg));
+            blocks = limit >= SolveBlocks ? SolveBlocks : 1;
+        }
+#endif
+        // Capture only work whose pointers are stable for this parity.
+        // Ingest publishes the changing frame number. Emit and ingest
+        // stay outside so the caller can rotate all external buffers.
+        cudaStream_t queue;
+        check(cudaStreamCreateWithFlags(&queue, cudaStreamNonBlocking));
+        cudaGraph_t g = nullptr;
+        bool capturing = false;
+        try {
+            for (int idx : {0, 1}) {
+                check(cudaStreamBeginCapture(queue, cudaStreamCaptureModeThreadLocal));
+                capturing = true;
+                process(idx, true, nullptr, queue);
+                auto status = cudaStreamEndCapture(queue, &g);
+                capturing = false;
+                check(status);
+                check(cudaGraphInstantiate(&graph[idx], g, nullptr, nullptr, 0));
+                check(cudaGraphDestroy(g));
+                g = nullptr;
+            }
+        } catch (...) {
+            if (capturing)
+                cudaStreamEndCapture(queue, &g);
+            if (g)
+                cudaGraphDestroy(g);
+            cudaStreamDestroy(queue);
+            throw;
+        }
+        check(cudaStreamDestroy(queue));
+    }
     void align(Image src, const Events* events) {
         mark(events, 0);
         int idx = received & 1;
-        check(cudaMemsetAsync(&state->changed[idx], 0, sizeof(int), stream));
-        ingest<<<grid(w, h), dim3(16, 16), 0, stream>>>(src, ring[received % 11], format, pyr.l[0], idx);
+        ingest<<<grid(w, h), dim3(16, 16), 0, stream>>>(src, ring[received % 11], format, pyr.l[0],
+                                                        state, received);
+        check(cudaGetLastError());
+        if (!received || events)
+            process(idx, received != 0, events, stream);
+        else
+            check(cudaGraphLaunch(graph[idx], stream));
+        ++received;
+    }
+    void process(int idx, bool pair, const Events* events, cudaStream_t stream) {
         for (int i = 0; i < pyr.count; ++i) {
             auto l = pyr.l[i];
             if (i)
@@ -872,21 +1142,23 @@ struct Pipeline::Impl {
         normalize<<<grid(W, H), dim3(16, 16), 0, stream>>>(l.tex[idx], l.w, l.h, a);
         fft<W, 0><<<H, W, 0, stream>>>(a, b, nullptr);
         fft<H, 1><<<W, H, 0, stream>>>(b, freq[idx], nullptr);
-        if (received) {
+        if (pair) {
             fft<W, 2><<<H, W, 0, stream>>>(freq[idx], b, freq[1 - idx]);
             fft<H, 3><<<W, H, 0, stream>>>(b, a, nullptr);
             localMaxima<<<Blocks, Threads, 0, stream>>>(a, state);
-            peak<<<1, Threads, 0, stream>>>(a, state, l, received);
+            peak<<<1, Threads, 0, stream>>>(a, state, l);
             mark(events, 2);
-            solve<<<1, Threads, 0, stream>>>(pyr, state, received, selected);
+            launchSolve(stream);
         }
         check(cudaGetLastError());
         mark(events, 3);
-        ++received;
     }
     bool emit(Image dst, Result* result, const Events* events = nullptr) {
         bool nv = format == Format::NV12;
-        control<<<1, 4, 0, stream>>>(state, emitted, received - 1, w, h, robust, nv, result);
+        if (robust)
+            control<true><<<1, 128, 0, stream>>>(state, emitted, received - 1, w, h, nv, result);
+        else
+            control<false><<<1, 128, 0, stream>>>(state, emitted, received - 1, w, h, nv, result);
         mark(events, 4);
         int i = emitted % 11;
         auto g = grid(w - 64, h - 64);

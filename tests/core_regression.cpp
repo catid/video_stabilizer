@@ -72,7 +72,7 @@ static void testWarp(vstab::Frame in) {
             out += step;
         }
     };
-    for (double k : {0., .0009, -.002, .008, -.03125, .029}) {
+    for (double k : {0., .0009, -.002, .008, -.03125, .029, -.0048828125, .00634765625}) {
         SimilarityTransform t{.3 * k, k, 3.015625, -4.015625};
         for (auto filter : {Filter::Bilinear, Filter::Lanczos2}) {
             if (filter == Filter::Lanczos2) {
@@ -90,6 +90,21 @@ static void testWarp(vstab::Frame in) {
         }
     }
 }
+// The first sample has fx=fy=1 and horizontal sums 15 and 31.
+// Rounding the vertical delta separately would give 1 instead of 0.
+static void testVerticalRounding() {
+    using namespace vstab;
+    constexpr int w = 192, h = 128, crop = 32;
+    std::vector<uint8_t> src(w * h), dst((w - 2 * crop) * (h - 2 * crop), 255);
+    src[crop * w + crop + 1] = 15;
+    src[(crop + 1) * w + crop] = 1;
+    double p = 256. / 257;
+    auto offset = [=](int n) { return (1 - p) * (crop - n * .5) - p / 32; };
+    check(
+        warp({src.data(), w, h, w}, {dst.data(), w - 2 * crop}, {p - 1, 0, offset(w), offset(h)}, crop));
+    check(dst[0] == 0);
+}
+
 static void testPan() {
     using namespace vstab;
     VideoStabilizerParams p;
@@ -178,6 +193,7 @@ int main() {
 #endif
     using namespace vstab;
     testPan();
+    testVerticalRounding();
     testForeground();
     for (auto f : {Format::Gray8, Format::BGR24, Format::RGBA32, Format::BGRA32, Format::NV12}) {
         constexpr int w = 322, h = 178;

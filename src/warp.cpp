@@ -80,161 +80,200 @@ static bool fast(Frame f, Target dst, int crop, int c, Slope sx, Slope sy, doubl
     return true;
 }
 #if defined(__AVX2__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
-// A wide row can cross many Q5 phases while its integer sampling offset
-// changes only a few times. Evaluate distinct lane weights until the next
-// integer crossing. The column terms repeat across all channels.
+// A Q10 column value is rounded *before* adding the row. Fit an affine
+// fixed-point representation valid for every column of this transform.
+// A bias is legal iff exact <= step*x+bias < exact+unit for every x.
+// Some ties-to-even patterns have no such bias. Use the original renderer
+// in that case. The low 32 bits then hold exactly one pixel modulo 1.
+struct PhaseStep {
+    static constexpr int64_t unit = 1 << 22;
+    int64_t step, bias;
+    double reciprocal;
+    bool init(Slope s, int first, int end) {
+        step = int64_t(std::nearbyint((s.m - s.id) * unit));
+        int64_t lo = INT64_MIN, hi = INT64_MAX;
+        for (int x = first; x < end; ++x) {
+            int64_t diff = int64_t(s.value(x)) * unit - step * x;
+            lo = std::max(lo, diff);
+            hi = std::min(hi, diff + unit - 1);
+        }
+        bias = lo;
+        reciprocal = step ? 1. / std::abs(step) : 0;
+        return lo <= hi;
+    }
+    // Distance through the final lane with this integer coordinate.
+    int span(uint32_t fraction, int limit) const {
+        if (!step)
+            return limit;
+        uint32_t room = step < 0 ? fraction : ~fraction;
+        int n = int(std::min(double(limit - 1), room * reciprocal));
+        // Correct reciprocal rounding at exact multiples.
+        n -= n * std::abs(step) > room;
+        n += (n + 1) * std::abs(step) <= room;
+        return std::min(limit, n + 1);
+    }
+};
+
+#if defined(__AVX512BW__)
+constexpr int bytes = 64;
+#elif defined(__AVX2__)
+constexpr int bytes = 32;
+#else
+constexpr int bytes = 16;
+#endif
+using U = uint32_t __attribute__((vector_size(bytes)));
+struct Lanes {
+    U offsets[4];
+    Lanes(int c, uint32_t step) {
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < bytes / 4; ++j)
+                offsets[i][j] = ((16 * (j / 4) + 4 * i + (j & 3)) / c) * step;
+    }
+    U weight(int i, uint32_t base) const { return (offsets[i] + base) >> 27; }
+};
+static inline void sampleBlock(const uint8_t* p, const uint8_t* q, uint8_t* out, int c, const Lanes& dx,
+                               const Lanes& dy, uint32_t x, uint32_t y, [[maybe_unused]] int n) {
+#if defined(__AVX512BW__)
+    __mmask64 mask = n >= 64 ? ~0ULL : (1ULL << n) - 1;
+    auto load = [=](const uint8_t* a) {
+        return n >= 64 ? _mm512_loadu_si512(a) : _mm512_maskz_loadu_epi8(mask, a);
+    };
+    auto half = [&](int i, __m512i a, __m512i b) {
+        auto wx = _mm512_packs_epi32((__m512i)dx.weight(i, x), (__m512i)dx.weight(i + 1, x));
+        auto wy = _mm512_packs_epi32((__m512i)dy.weight(i, y), (__m512i)dy.weight(i + 1, y));
+        wx = _mm512_add_epi16(_mm512_mullo_epi16(wx, _mm512_set1_epi16(255)), _mm512_set1_epi16(32));
+        auto top = _mm512_maddubs_epi16(a, wx), bot = _mm512_maddubs_epi16(b, wx);
+        auto delta = _mm512_slli_epi16(_mm512_sub_epi16(bot, top), 1);
+        auto v = _mm512_add_epi16(top, _mm512_mulhi_epi16(delta, _mm512_slli_epi16(wy, 10)));
+        return _mm512_srli_epi16(_mm512_add_epi16(v, _mm512_set1_epi16(16)), 5);
+    };
+    auto a = load(p), b = load(p + c), d = load(q), e = load(q + c);
+    auto lo = half(0, _mm512_unpacklo_epi8(a, b), _mm512_unpacklo_epi8(d, e));
+    auto hi = half(2, _mm512_unpackhi_epi8(a, b), _mm512_unpackhi_epi8(d, e));
+    auto pixels = _mm512_packus_epi16(lo, hi);
+    if (n >= 64)
+        _mm512_storeu_si512(out, pixels);
+    else
+        _mm512_mask_storeu_epi8(out, mask, pixels);
+#elif defined(__AVX2__)
+    auto load = [](const uint8_t* a) { return _mm256_loadu_si256((const __m256i*)a); };
+    auto half = [&](int i, __m256i a, __m256i b) {
+        auto wx = _mm256_packs_epi32((__m256i)dx.weight(i, x), (__m256i)dx.weight(i + 1, x));
+        auto wy = _mm256_packs_epi32((__m256i)dy.weight(i, y), (__m256i)dy.weight(i + 1, y));
+        wx = _mm256_add_epi16(_mm256_mullo_epi16(wx, _mm256_set1_epi16(255)), _mm256_set1_epi16(32));
+        auto top = _mm256_maddubs_epi16(a, wx), bot = _mm256_maddubs_epi16(b, wx);
+        auto delta = _mm256_slli_epi16(_mm256_sub_epi16(bot, top), 1);
+        auto v = _mm256_add_epi16(top, _mm256_mulhi_epi16(delta, _mm256_slli_epi16(wy, 10)));
+        return _mm256_srli_epi16(_mm256_add_epi16(v, _mm256_set1_epi16(16)), 5);
+    };
+    auto a = load(p), b = load(p + c), d = load(q), e = load(q + c);
+    auto lo = half(0, _mm256_unpacklo_epi8(a, b), _mm256_unpacklo_epi8(d, e));
+    auto hi = half(2, _mm256_unpackhi_epi8(a, b), _mm256_unpackhi_epi8(d, e));
+    _mm256_storeu_si256((__m256i*)out, _mm256_packus_epi16(lo, hi));
+#elif defined(__ARM_NEON)
+    auto hi16 = [](U u0, U u1, uint32_t base) {
+        auto s0 = vreinterpretq_u16_u32(reinterpret_cast<uint32x4_t>(u0 + base));
+        auto s1 = vreinterpretq_u16_u32(reinterpret_cast<uint32x4_t>(u1 + base));
+        return vuzp2q_u16(s0, s1);
+    };
+    auto half = [&](int i, uint8x8_t a, uint8x8_t b, uint8x8_t d, uint8x8_t e) {
+        auto wx = vmovn_u16(vshrq_n_u16(hi16(dx.offsets[i], dx.offsets[i + 1], x), 11));
+        auto wy = vreinterpretq_s16_u16(
+            vandq_u16(vshrq_n_u16(hi16(dy.offsets[i], dy.offsets[i + 1], y), 1), vdupq_n_u16(31 << 10)));
+        auto ix = vsub_u8(vdup_n_u8(32), wx);
+        auto top = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(a, ix), b, wx));
+        auto bot = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(d, ix), e, wx));
+        auto v = vaddq_s16(top, vqdmulhq_s16(vsubq_s16(bot, top), wy));
+        return vrshrn_n_u16(vreinterpretq_u16_s16(v), 5);
+    };
+    auto a = vld1q_u8(p), b = vld1q_u8(p + c), d = vld1q_u8(q), e = vld1q_u8(q + c);
+    auto lo = half(0, vget_low_u8(a), vget_low_u8(b), vget_low_u8(d), vget_low_u8(e));
+    auto hi = half(2, vget_high_u8(a), vget_high_u8(b), vget_high_u8(d), vget_high_u8(e));
+    vst1q_u8(out, vcombine_u8(lo, hi));
+#else
+    auto half = [&](int i) {
+        auto wx = wasm_u16x8_narrow_i32x4((v128_t)dx.weight(i, x), (v128_t)dx.weight(i + 1, x));
+        auto wy = wasm_u16x8_narrow_i32x4((v128_t)dy.weight(i, y), (v128_t)dy.weight(i + 1, y));
+        auto row = [&](const uint8_t* r) {
+            auto a = wasm_u16x8_load8x8(r + 4 * i), b = wasm_u16x8_load8x8(r + 4 * i + c);
+            return wasm_i16x8_add(wasm_i16x8_shl(a, 5), wasm_i16x8_mul(wasm_i16x8_sub(b, a), wx));
+        };
+        auto t = row(p), u = row(q), iy = wasm_i16x8_sub(wasm_i16x8_splat(32), wy);
+        auto vert = [](v128_t a, v128_t b) {
+            return wasm_u32x4_shr(wasm_i32x4_add(wasm_i32x4_dot_i16x8(a, b), wasm_i32x4_splat(512)), 10);
+        };
+        return wasm_u16x8_narrow_i32x4(vert(wasm_i16x8_shuffle(t, u, 0, 8, 1, 9, 2, 10, 3, 11),
+                                            wasm_i16x8_shuffle(iy, wy, 0, 8, 1, 9, 2, 10, 3, 11)),
+                                       vert(wasm_i16x8_shuffle(t, u, 4, 12, 5, 13, 6, 14, 7, 15),
+                                            wasm_i16x8_shuffle(iy, wy, 4, 12, 5, 13, 6, 14, 7, 15)));
+    };
+    wasm_v128_store(out, wasm_u8x16_narrow_i16x8(half(0), half(2)));
+#endif
+}
+
 static bool variable(Frame f, Target dst, int crop, int c, Slope sx, Slope sy, double a, double k,
                      double ox, double oy) {
-    constexpr int cap = 16384;
-    int width = f.width - 2 * crop, h = f.height, n = width * c;
-    if (n > cap)
+    const int end = f.width - crop;
+    PhaseStep px, py;
+    if (!px.init(sx, crop, end) || !py.init(sy, crop, end))
         return false;
-    auto range = [&](Slope s) { return std::abs(s.value(crop) - s.value(f.width - crop - 1)); };
-    if (range(sx) > 60000 || range(sy) > 60000)
-        return false;
-    alignas(64) int16_t dx[cap + 32], dy[cap + 32];
-    int mx = sx.value(f.width / 2), my = sy.value(f.width / 2);
-    for (int x = 0; x < width; ++x) {
-        int u = sx.value(x + crop) - mx, v = sy.value(x + crop) - my;
-        if (u < INT16_MIN || u > INT16_MAX || v < INT16_MIN || v > INT16_MAX)
-            return false;
-        for (int l = 0; l < c; ++l) {
-            dx[c * x + l] = int16_t(u);
-            dy[c * x + l] = int16_t(v);
-        }
-    }
-    std::fill_n(dx + n, 32, 0);
-    std::fill_n(dy + n, 32, 0);
-#if defined(__AVX512BW__) && defined(__AVX512VL__)
-    auto weights = [](__m512i v) {
-        return _mm512_and_si512(_mm512_srli_epi16(v, 5), _mm512_set1_epi16(31));
-    };
-#endif
-    for (int y = crop; y < h - crop; ++y) {
-        int rx = int(std::nearbyint((k * y + ox) * 1024)) + 16 + mx;
-        int ry = int(std::nearbyint((a * y + oy) * 1024)) + 16 + my;
+    const Lanes dx(c, px.step), dy(c, py.step);
+    // Start every vector on a pixel. BGR overlaps one or two channel
+    // bytes, which are recomputed identically by the next block.
+    const int advance = bytes / c;
+    for (int y = crop; y < f.height - crop; ++y) {
+        int rx = int(std::nearbyint((k * y + ox) * 1024)) + 16;
+        int ry = int(std::nearbyint((a * y + oy) * 1024)) + 16;
+        int64_t X = rx * PhaseStep::unit + px.bias + crop * px.step;
+        int64_t Y = ry * PhaseStep::unit + py.bias + crop * py.step;
         auto* d = dst.data + (y - crop) * dst.pitch;
-        int i = 0;
-        while (i < n) {
-            int ux = (rx + dx[i]) >> 10, vy = (ry + dy[i]) >> 10;
-            int offset = (crop + ux) * c;
-            if (vy < 0 || vy >= h - 1 || i + offset < 0 || i + offset >= (f.width - 1) * c)
+        for (int x = crop; x < end;) {
+            int u = x + int(X >> 32), v = int(Y >> 32);
+            int len = std::min(px.span(X, end - x), py.span(Y, end - x));
+            if (u < 0 || u + len >= f.width || v < 0 || v >= f.height - 1)
                 return false;
-            int last = std::min(n, (f.width - 1) * c - offset);
-#if defined(__AVX512BW__) && defined(__AVX512VL__)
-            auto ax = _mm512_set1_epi16(rx - 1024 * ux), ay = _mm512_set1_epi16(ry - 1024 * vy);
-            while (i < last) {
-                auto x = _mm512_add_epi16(_mm512_loadu_si512(dx + i), ax);
-                auto v = _mm512_add_epi16(_mm512_loadu_si512(dy + i), ay);
-                uint32_t changes =
-                    _mm512_cmpge_epu16_mask(_mm512_or_si512(x, v), _mm512_set1_epi16(1024));
-                int span = std::min(last - i, changes ? __builtin_ctz(changes) : 32);
-                __mmask32 mask = span == 32 ? ~0u : (1u << span) - 1;
-                auto wx = _mm512_add_epi16(_mm512_mullo_epi16(weights(x), _mm512_set1_epi16(255)),
-                                           _mm512_set1_epi16(32));
-                auto interpolate = [&](const uint8_t* row) {
-                    auto load = [&](const uint8_t* p) {
-                        return _mm512_cvtepu8_epi16(
-                            span == 32 ? _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))
-                                       : _mm256_maskz_loadu_epi8(mask, p));
-                    };
-                    auto pair = _mm512_or_si512(load(row), _mm512_slli_epi16(load(row + c), 8));
-                    return _mm512_maddubs_epi16(pair, wx);
-                };
-                const auto* r = f.data + vy * f.pitch + (i + offset);
-                auto p = interpolate(r), q = interpolate(r + f.pitch);
-                auto delta = _mm512_slli_epi16(_mm512_sub_epi16(q, p), 1);
-                auto vertical = _mm512_mulhi_epi16(delta, _mm512_slli_epi16(weights(v), 10));
-                auto sum = _mm512_add_epi16(_mm512_add_epi16(p, vertical), _mm512_set1_epi16(16));
-                if (span == 32)
-                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i),
-                                        _mm512_cvtepi16_epi8(_mm512_srli_epi16(sum, 5)));
-                else
-                    _mm512_mask_cvtepi16_storeu_epi8(d + i, mask, _mm512_srli_epi16(sum, 5));
-                i += span;
-                if (changes)
-                    break;
-            }
+            const auto* p = f.data + v * f.pitch + u * c;
+            const auto* q = p + f.pitch;
+            uint32_t fx = X, fy = Y;
+            int i = 0;
+            auto block = [&] {
+                sampleBlock(p + i * c, q + i * c, d + i * c, c, dx, dy, fx, fy, (len - i) * c);
+                i += advance;
+                fx += advance * px.step;
+                fy += advance * py.step;
+            };
+#if defined(__AVX512BW__)
+            while (i < len)
+                block();
 #else
-            // Each offset is monotone across a row. If the last lane has
-            // the same integer coordinates, every lane can load contiguously.
-#if defined(__AVX2__)
-            constexpr int step = 16;
-#else
-            constexpr int step = 8;
-#endif
-            const int ax = rx - ux * 1024, ay = ry - vy * 1024;
-            auto inside = [&](int k) { return (unsigned(ax + dx[k]) | unsigned(ay + dy[k])) < 1024; };
-            const auto* row = f.data + vy * f.pitch;
-            while (i + step <= last && inside(i + step - 1)) {
-                auto* r = row + (i + offset);
-#if defined(__AVX2__)
-                auto weight = [](const int16_t* p, int base) {
-                    auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
-                    return _mm256_srli_epi16(_mm256_add_epi16(v, _mm256_set1_epi16(base)), 5);
-                };
-                auto wx = _mm256_add_epi16(_mm256_mullo_epi16(weight(dx + i, ax), _mm256_set1_epi16(255)),
-                                           _mm256_set1_epi16(32));
-                auto wy = _mm256_slli_epi16(weight(dy + i, ay), 10);
-                auto horizontal = [&](const uint8_t* p) {
-                    auto load = [](const uint8_t* ptr) {
-                        return _mm256_cvtepu8_epi16(
-                            _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr)));
-                    };
-                    return _mm256_maddubs_epi16(
-                        _mm256_or_si256(load(p), _mm256_slli_epi16(load(p + c), 8)), wx);
-                };
-                auto top = horizontal(r), bot = horizontal(r + f.pitch);
-                auto delta = _mm256_slli_epi16(_mm256_sub_epi16(bot, top), 1);
-                auto v = _mm256_add_epi16(top, _mm256_mulhi_epi16(delta, wy));
-                v = _mm256_srli_epi16(_mm256_add_epi16(v, _mm256_set1_epi16(16)), 5);
-                _mm_storeu_si128(
-                    reinterpret_cast<__m128i*>(d + i),
-                    _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)));
-#elif defined(__ARM_NEON)
-                auto wx =
-                    vshrn_n_u16(vaddq_u16(vreinterpretq_u16_s16(vld1q_s16(dx + i)), vdupq_n_u16(ax)), 5);
-                auto wy = vshlq_n_s16(vshrq_n_s16(vaddq_s16(vld1q_s16(dy + i), vdupq_n_s16(ay)), 5), 10);
-                auto horizontal = [&](const uint8_t* p) {
-                    return vreinterpretq_s16_u16(
-                        vmlal_u8(vmull_u8(vld1_u8(p), vsub_u8(vdup_n_u8(32), wx)), vld1_u8(p + c), wx));
-                };
-                auto top = horizontal(r), bot = horizontal(r + f.pitch);
-                auto v = vaddq_s16(top, vqdmulhq_s16(vsubq_s16(bot, top), wy));
-                vst1_u8(d + i, vrshrn_n_u16(vreinterpretq_u16_s16(v), 5));
-#elif defined(__wasm_simd128__)
-                auto weight = [](const int16_t* p, int base) {
-                    return wasm_u16x8_shr(wasm_i16x8_add(wasm_v128_load(p), wasm_i16x8_splat(base)), 5);
-                };
-                auto wx = weight(dx + i, ax), wy = weight(dy + i, ay);
-                auto horizontal = [&](const uint8_t* p) {
-                    auto l = wasm_u16x8_load8x8(p), r = wasm_u16x8_load8x8(p + c);
-                    return wasm_i16x8_add(wasm_i16x8_shl(l, 5), wasm_i16x8_mul(wasm_i16x8_sub(r, l), wx));
-                };
-                auto top = horizontal(r), bot = horizontal(r + f.pitch);
-                auto iw = wasm_i16x8_sub(wasm_i16x8_splat(32), wy);
-                auto interpolate = [](v128_t p, v128_t w) {
-                    return wasm_u32x4_shr(
-                        wasm_i32x4_add(wasm_i32x4_dot_i16x8(p, w), wasm_i32x4_splat(512)), 10);
-                };
-                auto lo = interpolate(wasm_i16x8_shuffle(top, bot, 0, 8, 1, 9, 2, 10, 3, 11),
-                                      wasm_i16x8_shuffle(iw, wy, 0, 8, 1, 9, 2, 10, 3, 11));
-                auto hi = interpolate(wasm_i16x8_shuffle(top, bot, 4, 12, 5, 13, 6, 14, 7, 15),
-                                      wasm_i16x8_shuffle(iw, wy, 4, 12, 5, 13, 6, 14, 7, 15));
-                auto v = wasm_u16x8_narrow_i32x4(lo, hi);
-                wasm_v128_store64_lane(d + i, wasm_u8x16_narrow_i16x8(v, v), 0);
-#endif
-                i += step;
-            }
-            while (i < last && inside(i)) {
-                auto* p = row + (i + offset);
-                int x = (ax + dx[i]) >> 5, y = (ay + dy[i]) >> 5;
-                d[i] = uint8_t((((32 - x) * p[0] + x * p[c]) * (32 - y) +
-                                ((32 - x) * p[f.pitch] + x * p[f.pitch + c]) * y + 512) >>
-                               10);
-                ++i;
+#if defined(__ARM_NEON)
+            while ((len - i) * c >= bytes + advance * c) {
+                block();
+                block();
             }
 #endif
+            while ((len - i) * c >= bytes)
+                block();
+            // A short tail can reuse the last complete block. For three
+            // channels it leaves at most one whole pixel to finish.
+            if (i && len - i > 1) {
+                i = len - advance - (bytes % c != 0);
+                fx = uint32_t(X + i * px.step);
+                fy = uint32_t(Y + i * py.step);
+                block();
+            }
+            for (; i < len; ++i, fx += px.step, fy += py.step) {
+                int a = fx >> 27, b = fy >> 27;
+                for (int j = i * c; j < i * c + c; ++j) {
+                    int t = (32 - a) * p[j] + a * p[j + c], u = (32 - a) * q[j] + a * q[j + c];
+                    d[j] = ((32 - b) * t + b * u + 512) >> 10;
+                }
+            }
+#endif
+            X += len * px.step;
+            Y += len * py.step;
+            x += len;
+            d += len * c;
         }
     }
     return true;
@@ -297,10 +336,10 @@ bool render(Frame f, Target dst, SimilarityTransform t, int crop, int c, Filter 
                 x = end;
             } else {
                 for (int l = 0; l < c; ++l)
-                    *d++ =
-                        uint8_t((((32 - fx) * get(u, v, l) + fx * get(u + 1, v, l)) * (32 - fy) +
-                                 ((32 - fx) * get(u, v + 1, l) + fx * get(u + 1, v + 1, l)) * fy + 512) >>
-                                10);
+                    *d++ = uint8_t((((32 - fx) * get(u, v, l) + fx * get(u + 1, v, l)) * (32 - fy) +
+                                    ((32 - fx) * get(u, v + 1, l) + fx * get(u + 1, v + 1, l)) * fy +
+                                    512) >>
+                                   10);
                 ++x;
             }
         }
@@ -323,8 +362,8 @@ bool warp(Frame f, Target dst, SimilarityTransform t, int crop, Filter filter) {
         // Chroma center (u,v) maps to (2u+.5,2v+.5) in luma coordinates.
         t.TX = .5 * t.TX + .25 * (t.A - t.B);
         t.TY = .5 * t.TY + .25 * (t.B + t.A);
-        return render({f.uv, f.width / 2, f.height / 2, f.uvPitch}, {dst.uv, dst.uvPitch}, t, crop / 2, 2,
-                      filter);
+        return render({f.uv, f.width / 2, f.height / 2, f.uvPitch}, {dst.uv, dst.uvPitch}, t, crop / 2,
+                      2, filter);
     }
     return true;
 }

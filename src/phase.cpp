@@ -1,5 +1,8 @@
 #include "internal.hpp"
 #include <array>
+#if defined(__AVX2__) && !defined(__AVX512F__)
+#include <immintrin.h>
+#endif
 
 namespace vstab {
 namespace {
@@ -23,9 +26,6 @@ inline Z j(Z x) { return {-x.i, x.r}; }
 struct Root {
     float c, s;
 };
-struct C {
-    float r, i;
-};
 int optimal(int n) {
     for (int k = (n + 1) / 2;; ++k) {
         int v = k;
@@ -41,11 +41,11 @@ struct FFT {
     struct Stage {
         int m, radix, base;
     };
-    std::vector<int> perm;
+    std::vector<int> perm, order;
     std::vector<Stage> stages;
     std::vector<Root> tw;
     std::vector<Z> data;
-    explicit FFT(int n) : perm(n), data(n) {
+    explicit FFT(int n, int guard = 0) : perm(n), order(n), data(n + guard) {
         int m = 1;
         while (m < n) {
             int f = (n / m) % 4 == 0 ? 4 : (n / m) % 2 == 0 ? 2 : (n / m) % 3 == 0 ? 3 : 5;
@@ -59,14 +59,22 @@ struct FFT {
                 perm[i] = perm[i] * f + (i / m) % f;
             m *= f;
         }
+        for (int i = 0; i < n; ++i)
+            order[perm[i]] = i;
     }
     size_t bytes() const {
         return data.capacity() * sizeof(Z) + tw.capacity() * sizeof(Root) +
-               perm.capacity() * sizeof(int) + stages.capacity() * sizeof(Stage);
+               (perm.capacity() + order.capacity()) * sizeof(int) + stages.capacity() * sizeof(Stage);
     }
-    template <int F> void stage(Stage st) {
+    template <int F>
+#if defined(__AVX2__) && !defined(__AVX512F__)
+    // Keep the radix constants local to their stage on 16-register ISAs.
+    __attribute__((noinline))
+#endif
+    void
+    stage(Stage st) {
         const int m = st.m;
-        for (int b = 0; b < int(data.size()); b += m * F)
+        for (int b = 0; b < int(perm.size()); b += m * F)
             for (int k = 0; k < m; ++k) {
                 auto* d = data.data() + b + k;
                 auto load = [&](int a) {
@@ -135,12 +143,14 @@ struct Phase::Plan {
     int w, h, pitch;
     FFT rows, cols;
     std::vector<float> tmp, res, local;
-    std::vector<C> mid, spec[2];
+    std::vector<Z> mid, spec[2];
     bool valid[2]{};
     float gauss[4]{};
     Plan(int W, int H)
-        : w(optimal(W)), h(optimal(H)), pitch((w / 2 + lanes) / lanes * lanes), rows(w), cols(h),
-          tmp(w * h), res(w * h), local(w * h), mid(pitch * h), spec{mid, mid} {
+        : w(optimal(W)), h(optimal(H)), pitch((w / 2 + lanes) / lanes * lanes), rows(w), cols(h, 7),
+          tmp(w * h), res(w * ((h + 7) / 8 * 8)), local(w * h),
+          mid(2 * pitch * ((h + 2 * lanes - 1) / (2 * lanes))),
+          spec{std::vector<Z>(pitch / lanes * h), std::vector<Z>(pitch / lanes * h)} {
         double sum = 0;
         for (int i = 0; i < 4; ++i) {
             gauss[i] = std::exp(-i * i / (2 * 1.6 * 1.6));
@@ -173,7 +183,20 @@ struct Phase::Plan {
             const float* a[7];
             for (int k = -3; k <= 3; ++k)
                 a[k + 3] = tmp.data() + reflect(y + k, H) * w;
-            for (int x = 0; x < W; ++x)
+            int col = 0;
+#if defined(__AVX2__) && !defined(__AVX512F__)
+            // Widen just eight luma samples before applying the vertical
+            // filter. Widening a full 32-byte load exhausts the YMM file.
+            for (; col + 8 <= W; col += 8) {
+                auto row = [&](int j) { return _mm256_loadu_ps(a[j] + col); };
+                auto bytes = _mm_loadl_epi64((const __m128i*)(p + col));
+                auto value = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(bytes));
+                auto low = gauss[0] * row(3) + gauss[1] * (row(2) + row(4)) +
+                           gauss[2] * (row(1) + row(5)) + gauss[3] * (row(0) + row(6));
+                _mm256_storeu_ps(r + col, value - low);
+            }
+#endif
+            for (int x = col; x < W; ++x)
                 r[x] = p[x] - (gauss[0] * a[3][x] + gauss[1] * (a[2][x] + a[4][x]) +
                                gauss[2] * (a[1][x] + a[5][x]) + gauss[3] * (a[0][x] + a[6][x]));
             float sum = 0;
@@ -204,86 +227,168 @@ struct Phase::Plan {
             }
         }
     }
-    // Pack two real rows in one complex FFT. Unpack only nonnegative
-    // frequencies before the vertical pass. Conjugate both passes on inverse.
+    // Four consecutive frequencies by four independent transforms. Keep
+    // the intermediate spectrum in paired-row order through both passes.
+    using Quad = float __attribute__((vector_size(16)));
+    static Quad read(const void* p) {
+        Quad v;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+    static void write(void* p, Quad v) { std::memcpy(p, &v, sizeof(v)); }
+    static void transpose(Quad& a, Quad& b, Quad& c, Quad& d) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 12
+        Quad u{a[0], b[0], c[0], d[0]}, v{a[1], b[1], c[1], d[1]};
+        Quad r{a[2], b[2], c[2], d[2]}, s{a[3], b[3], c[3], d[3]};
+        a = u;
+        b = v;
+        c = r;
+        d = s;
+#else
+        Quad ab = __builtin_shufflevector(a, b, 0, 4, 1, 5);
+        Quad cd = __builtin_shufflevector(c, d, 0, 4, 1, 5);
+        Quad ef = __builtin_shufflevector(a, b, 2, 6, 3, 7);
+        Quad gh = __builtin_shufflevector(c, d, 2, 6, 3, 7);
+        a = __builtin_shufflevector(ab, cd, 0, 1, 4, 5);
+        b = __builtin_shufflevector(ab, cd, 2, 3, 6, 7);
+        c = __builtin_shufflevector(ef, gh, 0, 1, 4, 5);
+        d = __builtin_shufflevector(ef, gh, 2, 3, 6, 7);
+#endif
+    }
+    static char* part(Vec& v, int lane) { return reinterpret_cast<char*>(&v) + lane * sizeof(float); }
+    template <bool Inverse> void realRows(Z* d, int y) {
+        for (int row = 0; row < 2; ++row) {
+            int x = 0;
+            for (; x + 4 <= w; x += 4) {
+                auto field = [&](int k) -> Vec& {
+                    auto& v = d[Inverse ? k : rows.order[k]];
+                    return row ? v.i : v.r;
+                };
+                auto& a = field(x);
+                auto& b = field(x + 1);
+                auto& c = field(x + 2);
+                auto& e = field(x + 3);
+                for (int l = 0; l < lanes && y + 2 * l < h; l += 4) {
+                    auto* p = res.data() + (y + 2 * l + row) * w + x;
+                    if constexpr (Inverse) {
+                        Quad u = read(part(a, l)), v = read(part(b, l)), r = read(part(c, l)),
+                             s = read(part(e, l));
+                        transpose(u, v, r, s);
+                        write(p, row ? -u : u);
+                        write(p + 2 * w, row ? -v : v);
+                        write(p + 4 * w, row ? -r : r);
+                        write(p + 6 * w, row ? -s : s);
+                    } else {
+                        Quad u = read(p), v = read(p + 2 * w), r = read(p + 4 * w), s = read(p + 6 * w);
+                        transpose(u, v, r, s);
+                        write(part(a, l), u);
+                        write(part(b, l), v);
+                        write(part(c, l), r);
+                        write(part(e, l), s);
+                    }
+                }
+            }
+            for (; x < w; ++x) {
+                auto& z = d[Inverse ? x : rows.order[x]];
+                auto& v = row ? z.i : z.r;
+                for (int l = 0; l < lanes && y + 2 * l < h; ++l) {
+                    auto& f = res[(y + 2 * l + row) * w + x];
+                    if constexpr (Inverse)
+                        f = row ? -v[l] : v[l];
+                    else
+                        v[l] = f;
+                }
+            }
+        }
+    }
     void horizontal(bool inverse) {
         auto* d = rows.data.data();
         for (int y = 0; y < h; y += lanes * 2) {
-            int count = std::min(lanes, (h - y) / 2);
+            auto* m = mid.data() + (y / (lanes * 2)) * (pitch * 2);
             if (!inverse) {
-                for (int i = 0; i < w; ++i) {
-                    int x = rows.perm[i];
-                    auto& z = d[i];
-                    z = Z{};
-                    for (int l = 0; l < count; ++l) {
-                        z.r[l] = res[(y + l * 2) * w + x];
-                        z.i[l] = res[(y + l * 2 + 1) * w + x];
-                    }
-                }
+                // The last batch can leave stale lanes. They never mix
+                // with valid rows, but repeated FFTs would amplify them.
+                if (y + 2 * lanes > h)
+                    std::memset(d, 0, size_t(w) * sizeof(Z));
+                realRows<false>(d, y);
                 rows.run();
                 for (int x = 0; x <= w / 2; ++x) {
                     const Z& a = d[x];
                     const Z& b = d[x ? w - x : 0];
-                    for (int l = 0; l < count; ++l) {
-                        C* dst = &mid[(y + 2 * l) * pitch + x];
-                        dst[0] = {.5f * (a.r[l] + b.r[l]), .5f * (a.i[l] - b.i[l])};
-                        dst[pitch] = {.5f * (a.i[l] + b.i[l]), .5f * (b.r[l] - a.r[l])};
-                    }
+                    m[2 * x] = {.5f * (a.r + b.r), .5f * (a.i - b.i)};
+                    m[2 * x + 1] = {.5f * (a.i + b.i), .5f * (b.r - a.r)};
                 }
             } else {
-                for (int i = 0; i < w; ++i) {
-                    int x = rows.perm[i], k = x <= w / 2 ? x : w - x;
-                    float sign = x <= w / 2 ? 1.f : -1.f;
-                    auto& z = d[i];
-                    z = Z{};
-                    for (int l = 0; l < count; ++l) {
-                        auto* p = &mid[(y + 2 * l) * pitch + k];
-                        z.r[l] = p[0].r - sign * p[pitch].i;
-                        z.i[l] = -sign * p[0].i - p[pitch].r;
-                    }
+                for (int x = 0; x <= w / 2; ++x) {
+                    const Z& a = m[2 * x];
+                    const Z& b = m[2 * x + 1];
+                    d[rows.order[x]] = {a.r - b.i, -a.i - b.r};
+                    if (x && x != w / 2)
+                        d[rows.order[w - x]] = {a.r + b.i, a.i - b.r};
                 }
                 rows.run();
-                for (int x = 0; x < w; ++x)
-                    for (int l = 0; l < count; ++l) {
-                        res[(y + 2 * l) * w + x] = d[x].r[l];
-                        res[(y + 2 * l + 1) * w + x] = -d[x].i[l];
+                realRows<true>(d, y);
+            }
+        }
+    }
+    template <bool Inverse> void columns(int x) {
+        auto* d = cols.data.data();
+        for (int y = 0; y < h; y += 2 * lanes) {
+            auto* m = mid.data() + (y / (2 * lanes)) * 2 * pitch + 2 * x;
+            for (int row = 0; row < 2; ++row) {
+                for (int l = 0; l < lanes && y + 2 * l < h; l += 4) {
+                    auto col = [&](int j) -> Z& {
+                        int k = y + 2 * (l + j) + row;
+                        // cols.data has a seven-row guard for the last tile.
+                        return d[Inverse || k >= h ? k : cols.order[k]];
+                    };
+                    for (int i = 0; i < lanes; i += 4) {
+                        for (auto field : {&Z::r, &Z::i}) {
+                            auto from = [&](int j) { return part(m[2 * (i + j) + row].*field, l); };
+                            auto to = [&](int j) { return part(col(j).*field, i); };
+                            auto load = [&](int j) { return read(Inverse ? to(j) : from(j)); };
+                            auto store = [&](int j, Quad q) { write(Inverse ? from(j) : to(j), q); };
+                            Quad a = load(0), b = load(1), c = load(2), e = load(3);
+                            transpose(a, b, c, e);
+                            store(0, a);
+                            store(1, b);
+                            store(2, c);
+                            store(3, e);
+                        }
                     }
+                }
             }
         }
     }
     void vertical(int index, bool inverse) {
         auto* d = cols.data.data();
-        auto* curr = spec[index].data();
-        auto* prev = spec[1 - index].data();
         for (int x = 0; x < pitch; x += lanes) {
-            for (int i = 0; i < h; ++i) {
-                int base = cols.perm[i] * pitch + x;
-                Z z;
-                for (int l = 0; l < lanes; ++l) {
-                    int k = base + l;
-                    if (inverse) {
-                        C a = curr[k], b = prev[k];
-                        z.r[l] = a.r * b.r + a.i * b.i;
-                        z.i[l] = a.r * b.i - a.i * b.r;
-                    } else {
-                        z.r[l] = mid[k].r;
-                        z.i[l] = mid[k].i;
-                    }
+            auto* curr = spec[index].data() + (x / lanes) * h;
+            auto* prev = spec[1 - index].data() + (x / lanes) * h;
+            if (inverse) {
+                for (int i = 0; i < h; ++i) {
+                    int k = cols.perm[i];
+                    const Z& a = curr[k];
+                    const Z& b = prev[k];
+                    // Keep the conjugate product in the original FMA order.
+                    d[i] = {a.r * b.r + a.i * b.i, -(a.i * b.r - a.r * b.i)};
                 }
-                d[i] = z;
-            }
+            } else
+                columns<false>(x);
             cols.run();
-            for (int y = 0; y < h; ++y)
-                for (int l = 0; l < lanes; ++l) {
-                    int k = y * pitch + x + l;
-                    float a = d[y].r[l], b = d[y].i[l];
-                    if (inverse)
-                        mid[k] = {a, -b};
-                    else {
+            if (inverse) {
+                for (int i = 0; i < h; ++i)
+                    d[i].i = -d[i].i;
+                columns<true>(x);
+            } else {
+                for (int i = 0; i < h; ++i)
+                    for (int l = 0; l < lanes; ++l) {
+                        float a = d[i].r[l], b = d[i].i[l];
                         float m = 1 / std::sqrt(a * a + b * b + 1e-12f);
-                        curr[k] = {a * m, b * m};
+                        curr[i].r[l] = a * m;
+                        curr[i].i[l] = b * m;
                     }
-                }
+            }
         }
     }
     void forward(Gray g, int i) {
@@ -307,8 +412,9 @@ size_t Phase::storageBytes() const {
     if (!plan)
         return 0;
     auto& p = *plan;
-    return sizeof(p) + p.rows.bytes() + p.cols.bytes() + 3 * p.mid.capacity() * sizeof(C) +
-           3 * p.tmp.capacity() * sizeof(float);
+    return sizeof(p) + p.rows.bytes() + p.cols.bytes() +
+           (p.mid.capacity() + p.spec[0].capacity() + p.spec[1].capacity()) * sizeof(Z) +
+           (p.tmp.capacity() + p.res.capacity() + p.local.capacity()) * sizeof(float);
 }
 namespace {
 constexpr int Peaks = 5;

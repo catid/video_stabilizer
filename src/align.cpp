@@ -2,6 +2,9 @@
 #include "internal.hpp"
 #if defined(__AVX2__)
 #include <immintrin.h>
+#include <array>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
 #endif
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -109,29 +112,96 @@ template <int C, bool RGB = false> void convert(Frame f, uint8_t* dst) {
             std::memcpy(dst, src, f.width);
         int x = 0;
         if constexpr (C > 1) {
-#ifdef __ARM_NEON
-            for (; x + 8 <= f.width; x += 8) {
-                uint8x8_t first, green, last;
-                if constexpr (C == 3) {
-                    auto p = vld3_u8(src + x * C);
-                    first = p.val[0];
-                    green = p.val[1];
-                    last = p.val[2];
-                } else {
-                    auto p = vld4_u8(src + x * C);
-                    first = p.val[0];
-                    green = p.val[1];
-                    last = p.val[2];
+            [[maybe_unused]] constexpr int w0 = RGB ? 9798 : 3735, w2 = RGB ? 3735 : 9798;
+#if defined(__AVX512VBMI__) && defined(__AVX512BW__)
+            // Expand the first two channels and the last one into pairs of
+            // words for pmaddwd. Only the first 16 pixels participate.
+            alignas(64) static constexpr auto indices = [] {
+                std::array<uint8_t, 64> v{};
+                for (int i = 0; i < 16; ++i) {
+                    v[4 * i] = C * i;
+                    v[4 * i + 2] = C * i + 1;
                 }
-                auto b = vmovl_u8(RGB ? last : first), g = vmovl_u8(green),
-                     r = vmovl_u8(RGB ? first : last);
-                auto convert4 = [](uint16x4_t B, uint16x4_t G, uint16x4_t R) {
-                    auto v = vmlal_n_u16(vmull_n_u16(B, 3735), G, 19235);
-                    return vrshrn_n_u32(vmlal_n_u16(v, R, 9798), 15);
+                return v;
+            }();
+            const auto idx = _mm512_load_si512(indices.data());
+            const auto last = _mm512_add_epi8(idx, _mm512_set1_epi8(2));
+            for (; x + 16 <= f.width; x += 16) {
+                // Full loads keep 4K streams fast. A BGR row has 64 readable
+                // bytes only with at least 22 pixels left. Mask shorter tails.
+                auto p = src + x * C;
+                auto a = C == 4 || f.width - x >= 22 ? _mm512_loadu_si512(p)
+                                                     : _mm512_maskz_loadu_epi8((1ULL << 48) - 1, p);
+                auto bg = _mm512_maskz_permutexvar_epi8(0x5555555555555555ULL, idx, a);
+                auto r = _mm512_maskz_permutexvar_epi8(0x1111111111111111ULL, last, a);
+                auto sum = _mm512_add_epi32(_mm512_madd_epi16(bg, _mm512_set1_epi32(w0 + (19235 << 16))),
+                                            _mm512_madd_epi16(r, _mm512_set1_epi32(w2)));
+                auto gray = _mm512_srli_epi32(_mm512_add_epi32(sum, _mm512_set1_epi32(16384)), 15);
+                _mm_storeu_si128((__m128i*)(dst + x), _mm512_cvtepi32_epi8(gray));
+            }
+#elif defined(__AVX2__)
+            // Two overlapping loads for BGR, disjoint loads for BGRA.
+            constexpr int s = 16 - 4 * C;
+            auto bgIndex =
+                _mm256_setr_epi8(0, -1, 1, -1, C, -1, C + 1, -1, 2 * C, -1, 2 * C + 1, -1, 3 * C, -1,
+                                 3 * C + 1, -1, s, -1, s + 1, -1, C + s, -1, C + s + 1, -1, 2 * C + s,
+                                 -1, 2 * C + s + 1, -1, 3 * C + s, -1, 3 * C + s + 1, -1);
+            auto rIndex = _mm256_setr_epi8(2, -1, -1, -1, C + 2, -1, -1, -1, 2 * C + 2, -1, -1, -1,
+                                           3 * C + 2, -1, -1, -1, s + 2, -1, -1, -1, C + s + 2, -1, -1,
+                                           -1, 2 * C + s + 2, -1, -1, -1, 3 * C + s + 2, -1, -1, -1);
+            for (; x + 8 <= f.width; x += 8) {
+                auto p = src + x * C;
+                auto a = _mm256_set_m128i(_mm_loadu_si128((const __m128i*)(p + 8 * C - 16)),
+                                          _mm_loadu_si128((const __m128i*)p));
+                auto bg = _mm256_shuffle_epi8(a, bgIndex), r = _mm256_shuffle_epi8(a, rIndex);
+                auto sum = _mm256_add_epi32(_mm256_madd_epi16(bg, _mm256_set1_epi32(w0 + (19235 << 16))),
+                                            _mm256_madd_epi16(r, _mm256_set1_epi32(w2)));
+                auto g = _mm256_srli_epi32(_mm256_add_epi32(sum, _mm256_set1_epi32(16384)), 15);
+                auto words = _mm_packs_epi32(_mm256_castsi256_si128(g), _mm256_extracti128_si256(g, 1));
+                _mm_storel_epi64((__m128i*)(dst + x), _mm_packus_epi16(words, words));
+            }
+#elif defined(__ARM_NEON)
+            for (; x + 16 <= f.width; x += 16) {
+                auto p = [&] {
+                    if constexpr (C == 3)
+                        return vld3q_u8(src + x * C);
+                    else
+                        return vld4q_u8(src + x * C);
+                }();
+                auto half = [](uint8x8_t a, uint8x8_t b, uint8x8_t c) {
+                    auto four = [](uint16x4_t u, uint16x4_t v, uint16x4_t w) {
+                        auto sum = vmlal_n_u16(vmull_n_u16(u, w0), v, 19235);
+                        return vrshrn_n_u32(vmlal_n_u16(sum, w, w2), 15);
+                    };
+                    auto u = vmovl_u8(a), v = vmovl_u8(b), w = vmovl_u8(c);
+                    auto lo = four(vget_low_u16(u), vget_low_u16(v), vget_low_u16(w));
+                    auto hi = four(vget_high_u16(u), vget_high_u16(v), vget_high_u16(w));
+                    return vmovn_u16(vcombine_u16(lo, hi));
                 };
-                auto lo = convert4(vget_low_u16(b), vget_low_u16(g), vget_low_u16(r));
-                auto hi = convert4(vget_high_u16(b), vget_high_u16(g), vget_high_u16(r));
-                vst1_u8(dst + x, vmovn_u16(vcombine_u16(lo, hi)));
+                auto lo = half(vget_low_u8(p.val[0]), vget_low_u8(p.val[1]), vget_low_u8(p.val[2]));
+                auto hi = half(vget_high_u8(p.val[0]), vget_high_u8(p.val[1]), vget_high_u8(p.val[2]));
+                vst1q_u8(dst + x, vcombine_u8(lo, hi));
+            }
+#elif defined(__wasm_simd128__)
+            auto four = [](v128_t a) {
+                auto z = wasm_i32x4_splat(0);
+                auto bg = wasm_i8x16_shuffle(a, z, 0, 16, 1, 16, C, 16, C + 1, 16, 2 * C, 16, 2 * C + 1,
+                                             16, 3 * C, 16, 3 * C + 1, 16);
+                auto r = wasm_i8x16_shuffle(a, z, 2, 16, 16, 16, C + 2, 16, 16, 16, 2 * C + 2, 16, 16,
+                                            16, 3 * C + 2, 16, 16, 16);
+                auto sum = wasm_i32x4_add(wasm_i32x4_dot_i16x8(bg, wasm_i32x4_splat(w0 + (19235 << 16))),
+                                          wasm_i32x4_dot_i16x8(r, wasm_i32x4_splat(w2)));
+                return wasm_u32x4_shr(wasm_i32x4_add(sum, wasm_i32x4_splat(16384)), 15);
+            };
+            for (; x + 16 <= f.width; x += 16) {
+                auto p = src + x * C;
+                auto a = four(wasm_v128_load(p)), b = four(wasm_v128_load(p + 4 * C));
+                auto c = four(wasm_v128_load(p + 8 * C));
+                auto v = wasm_v128_load(p + 16 * C - 16);
+                if constexpr (C == 3)
+                    v = wasm_i32x4_shuffle(v, v, 1, 2, 3, 0);
+                auto lo = wasm_u16x8_narrow_i32x4(a, b), hi = wasm_u16x8_narrow_i32x4(c, four(v));
+                wasm_v128_store(dst + x, wasm_u8x16_narrow_i16x8(lo, hi));
             }
 #endif
             for (; x < f.width; ++x) {
@@ -226,7 +296,7 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
     }
 #elif defined(__ARM_NEON) && !defined(__ARM_BIG_ENDIAN)
     if constexpr (!Lanczos) {
-        for (; i + 4 <= n; i += 4) {
+        auto group = [&](int i) {
             auto x = vld1q_f32(&p.x[i]), y = vld1q_f32(&p.y[i]);
             auto clamp = [](float32x4_t v, int m) {
                 return vminq_f32(vdupq_n_f32(m - 1), vmaxq_f32(vdupq_n_f32(0), v));
@@ -252,6 +322,54 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
             auto low = vcltq_u32(iy, vdupq_n_u32(g.h - 1));
             auto top = row(index), bot = row(index + vandq_u32(low, vdupq_n_u32(g.w)));
             vst1q_f32(out + i, vld1q_f32(&p.key[i]) - vfmaq_f32(top, bot - top, dy));
+        };
+        for (; i + 8 <= n; i += 8) {
+            group(i);
+            group(i + 4);
+        }
+        if (i + 4 <= n) {
+            group(i);
+            i += 4;
+        }
+    }
+#elif defined(__wasm_simd128__)
+    if constexpr (!Lanczos) {
+        for (; i + 4 <= n; i += 4) {
+            auto x = wasm_v128_load(&p.x[i]), y = wasm_v128_load(&p.y[i]);
+            auto clamp = [](v128_t v, int m) {
+                return wasm_f32x4_min(wasm_f32x4_splat(m - 1), wasm_f32x4_max(wasm_f32x4_splat(0), v));
+            };
+            auto u = clamp(wasm_f32x4_add(wasm_f32x4_sub(wasm_f32x4_mul(x, wasm_f32x4_splat(a)),
+                                                         wasm_f32x4_mul(y, wasm_f32x4_splat(b))),
+                                          wasm_f32x4_splat(tx)),
+                           g.w);
+            auto v = clamp(wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_mul(y, wasm_f32x4_splat(a)),
+                                                         wasm_f32x4_mul(x, wasm_f32x4_splat(b))),
+                                          wasm_f32x4_splat(ty)),
+                           g.h);
+            auto ix = wasm_i32x4_trunc_sat_f32x4(u), iy = wasm_i32x4_trunc_sat_f32x4(v);
+            auto dx = wasm_f32x4_sub(u, wasm_f32x4_convert_i32x4(ix));
+            auto dy = wasm_f32x4_sub(v, wasm_f32x4_convert_i32x4(iy));
+            auto pitch = wasm_i32x4_splat(g.w);
+            auto index = wasm_i32x4_add(ix, wasm_i32x4_mul(iy, pitch));
+            auto mix = [](v128_t l, v128_t r, v128_t t) {
+                return wasm_f32x4_add(l, wasm_f32x4_mul(wasm_f32x4_sub(r, l), t));
+            };
+            auto row = [&](v128_t o) {
+                // Same four-byte plane guard as the native gather paths.
+                auto q = wasm_i32x4_splat(0);
+                q = wasm_v128_load32_lane(g.p + wasm_u32x4_extract_lane(o, 0), q, 0);
+                q = wasm_v128_load32_lane(g.p + wasm_u32x4_extract_lane(o, 1), q, 1);
+                q = wasm_v128_load32_lane(g.p + wasm_u32x4_extract_lane(o, 2), q, 2);
+                q = wasm_v128_load32_lane(g.p + wasm_u32x4_extract_lane(o, 3), q, 3);
+                auto channel = [](v128_t z) {
+                    return wasm_f32x4_convert_i32x4(wasm_v128_and(z, wasm_i32x4_splat(255)));
+                };
+                return mix(channel(q), channel(wasm_u32x4_shr(q, 8)), dx);
+            };
+            auto next = wasm_i32x4_lt(iy, wasm_i32x4_splat(g.h - 1));
+            auto val = mix(row(index), row(wasm_i32x4_add(index, wasm_v128_and(next, pitch))), dy);
+            wasm_v128_store(out + i, wasm_f32x4_sub(wasm_v128_load(&p.key[i]), val));
         }
     }
 #endif

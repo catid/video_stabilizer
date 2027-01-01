@@ -39,21 +39,40 @@ inline void blend(const uint8_t* a, const uint8_t* b, uint8_t* d, int n, int c, 
 #elif defined(__AVX2__)
     const auto wx = _mm256_set1_epi16((fx << 8) + 32 - fx);
     const auto wy = _mm256_set1_epi16(fy * 1024);
-    for (; i + 32 <= n; i += 32) {
-        auto load = [&](const uint8_t* p) {
-            return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+    // Overlap the last complete vector. Short runs never read past n.
+    if (n >= 32)
+        for (;;) {
+            auto load = [&](const uint8_t* p) {
+                return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+            };
+            auto p = load(a), q = load(a + c), r = load(b), s = load(b + c);
+            auto vert = [&](__m256i t, __m256i u) {
+                auto v = _mm256_maddubs_epi16(t, wx), w = _mm256_maddubs_epi16(u, wx);
+                // floor((w-v)*fy/32) is exact with signed high-half multiply.
+                auto delta = _mm256_slli_epi16(_mm256_sub_epi16(w, v), 1);
+                auto sum = _mm256_add_epi16(v, _mm256_mulhi_epi16(delta, wy));
+                return _mm256_srli_epi16(_mm256_add_epi16(sum, _mm256_set1_epi16(16)), 5);
+            };
+            auto pixels =
+                _mm256_packus_epi16(vert(_mm256_unpacklo_epi8(p, q), _mm256_unpacklo_epi8(r, s)),
+                                    vert(_mm256_unpackhi_epi8(p, q), _mm256_unpackhi_epi8(r, s)));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i), pixels);
+            if (i + 32 == n)
+                return;
+            i = i + 64 <= n ? i + 32 : n - 32;
+        }
+    auto xw = _mm256_castsi256_si128(wx), yw = _mm256_castsi256_si128(wy);
+    for (; i + 8 <= n; i += 8) {
+        auto row = [&](const uint8_t* p) {
+            auto l = _mm_loadl_epi64((const __m128i*)(p + i));
+            auto r = _mm_loadl_epi64((const __m128i*)(p + i + c));
+            return _mm_maddubs_epi16(_mm_unpacklo_epi8(l, r), xw);
         };
-        auto p = load(a), q = load(a + c), r = load(b), s = load(b + c);
-        auto vert = [&](__m256i t, __m256i u) {
-            auto v = _mm256_maddubs_epi16(t, wx), w = _mm256_maddubs_epi16(u, wx);
-            // floor((w-v)*fy/32) is exact with signed high-half multiply.
-            auto delta = _mm256_slli_epi16(_mm256_sub_epi16(w, v), 1);
-            auto sum = _mm256_add_epi16(v, _mm256_mulhi_epi16(delta, wy));
-            return _mm256_srli_epi16(_mm256_add_epi16(sum, _mm256_set1_epi16(16)), 5);
-        };
-        auto pixels = _mm256_packus_epi16(vert(_mm256_unpacklo_epi8(p, q), _mm256_unpacklo_epi8(r, s)),
-                                          vert(_mm256_unpackhi_epi8(p, q), _mm256_unpackhi_epi8(r, s)));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i), pixels);
+        auto top = row(a), bot = row(b);
+        auto delta = _mm_slli_epi16(_mm_sub_epi16(bot, top), 1);
+        auto v = _mm_add_epi16(top, _mm_mulhi_epi16(delta, yw));
+        auto out = _mm_srli_epi16(_mm_add_epi16(v, _mm_set1_epi16(16)), 5);
+        _mm_storel_epi64((__m128i*)(d + i), _mm_packus_epi16(out, out));
     }
 #elif defined(__ARM_NEON)
     for (; i + 8 <= n; i += 8) {
@@ -76,7 +95,8 @@ inline void blend(const uint8_t* a, const uint8_t* b, uint8_t* d, int n, int c, 
         };
         auto t = row(a), u = row(b), wy = wasm_i32x4_splat((fy << 16) + 32 - fy);
         auto vert = [&](v128_t x) {
-            return wasm_u32x4_shr(wasm_i32x4_add(wasm_i32x4_dot_i16x8(x, wy), wasm_i32x4_splat(512)), 10);
+            return wasm_u32x4_shr(wasm_i32x4_add(wasm_i32x4_dot_i16x8(x, wy), wasm_i32x4_splat(512)),
+                                  10);
         };
         auto v = wasm_u16x8_narrow_i32x4(vert(wasm_i16x8_shuffle(t, u, 0, 8, 1, 9, 2, 10, 3, 11)),
                                          vert(wasm_i16x8_shuffle(t, u, 4, 12, 5, 13, 6, 14, 7, 15)));
