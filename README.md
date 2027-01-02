@@ -90,3 +90,18 @@ void stabilize(Camera& camera, Consumer consume) {
 `push` copies pitched input into reusable buffers. After warm-up, the default stream makes no steady-state heap allocations. Consume or copy each output before the next `push`, `flush` or `reset`.
 
 Use `Gray8`, `BGR24`, `BGRA32`, `RGBA32` or `NV12`. See [usage and build options](docs/usage.md) and [integration examples](docs/INTEGRATION.md).
+
+## Credits
+
+Christopher A. Taylor created `video_stabilizer` as part of [PurrFEC](https://purrfec.com/). AI research tools (including Google Gemini and OpenAI models) assisted with optimization, cross-architecture verification and benchmarking; all implementations are independently tested and verified.
+
+Main references:
+
+- **Lucas & Kanade (1981) and Bouguet (2001)** — Pyramidal sparse optical flow for subpixel feature tracking.
+- **Shi & Tomasi (1994)** — Good-features-to-track corner scoring.
+- **Fischler & Bolles (1981)** — Robust geometric motion estimation (RANSAC / IRLS) for rejecting moving foreground outliers.
+- **Sample footage** — Shaky demo clip by Ebe Junior (CC0 1.0).
+
+## License
+
+`video_stabilizer` is patent-free and released under the [BSD-3-Clause license](LICENSE).
