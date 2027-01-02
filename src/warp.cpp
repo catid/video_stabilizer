@@ -121,7 +121,14 @@ constexpr int bytes = 32;
 #else
 constexpr int bytes = 16;
 #endif
+#if defined(_MSC_VER) && !defined(__clang__)
+struct U {
+    uint32_t data[bytes / 4];
+    uint32_t& operator[](int i) { return data[i]; }
+};
+#else
 using U = uint32_t __attribute__((vector_size(bytes)));
+#endif
 struct Lanes {
     U offsets[4];
     Lanes(int c, uint32_t step) {
@@ -129,7 +136,20 @@ struct Lanes {
             for (int j = 0; j < bytes / 4; ++j)
                 offsets[i][j] = ((16 * (j / 4) + 4 * i + (j & 3)) / c) * step;
     }
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(__AVX512BW__)
+    __m512i weight(int i, uint32_t base) const {
+        return _mm512_srli_epi32(_mm512_add_epi32(_mm512_loadu_si512(&offsets[i]), _mm512_set1_epi32(base)), 27);
+    }
+#else
+    __m256i weight(int i, uint32_t base) const {
+        auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&offsets[i]));
+        return _mm256_srli_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(base)), 27);
+    }
+#endif
+#else
     U weight(int i, uint32_t base) const { return (offsets[i] + base) >> 27; }
+#endif
 };
 static inline void sampleBlock(const uint8_t* p, const uint8_t* q, uint8_t* out, int c, const Lanes& dx,
                                const Lanes& dy, uint32_t x, uint32_t y, [[maybe_unused]] int n) {
@@ -174,7 +194,7 @@ static inline void sampleBlock(const uint8_t* p, const uint8_t* q, uint8_t* out,
     auto hi16 = [](U u0, U u1, uint32_t base) {
         auto s0 = vreinterpretq_u16_u32(reinterpret_cast<uint32x4_t>(u0 + base));
         auto s1 = vreinterpretq_u16_u32(reinterpret_cast<uint32x4_t>(u1 + base));
-        return vuzp2q_u16(s0, s1);
+        return vuzpq_u16(s0, s1).val[1];
     };
     auto half = [&](int i, uint8x8_t a, uint8x8_t b, uint8x8_t d, uint8x8_t e) {
         auto wx = vmovn_u16(vshrq_n_u16(hi16(dx.offsets[i], dx.offsets[i + 1], x), 11));

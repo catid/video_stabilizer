@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <string_view>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static bool write_frame(const vstab::Frame& f) {
     auto plane = [&](const uint8_t* data, size_t pitch, int rows) {
@@ -27,6 +31,10 @@ int main(int argc, char** argv) {
         std::fputs("Usage: stabilize_pipe [width height] (even, 66..32766)\n", stderr);
         return 2;
     }
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
+        return 1;
+#endif
     const size_t pitch = w;
     std::vector<uint8_t> bytes(pitch * h * 3 / 2);
     vstab::Frame frame{bytes.data(), w, h, pitch, vstab::Format::NV12, bytes.data() + pitch * h, pitch};

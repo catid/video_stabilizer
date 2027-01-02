@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <cstring>
 #if defined(__AVX2__)
 #include <immintrin.h>
 #elif defined(__ARM_NEON)
@@ -13,6 +14,50 @@ namespace vstab {
 // numerator. Keep the horizontal sum in 16 bits and widen before rounding.
 inline void blend(const uint8_t* a, const uint8_t* b, uint8_t* d, int n, int c, int fx, int fy) {
     int i = 0;
+    // A horizontal run needs only one row. Q5 rounding reduces exactly
+    // to (top + 16) >> 5, including half-way cases.
+    if (!fy && n >= 64) {
+        if (!fx) {
+            std::memcpy(d, a, n);
+            return;
+        }
+#if defined(__AVX512BW__)
+        auto weights = _mm512_set1_epi16((fx << 8) + 32 - fx);
+        auto mix = [&](const __m512i pair) {
+            auto top = _mm512_maddubs_epi16(pair, weights);
+            return _mm512_srli_epi16(_mm512_add_epi16(top, _mm512_set1_epi16(16)), 5);
+        };
+        for (; i + 64 <= n; i += 64) {
+            auto p = _mm512_loadu_si512(a + i), q = _mm512_loadu_si512(a + c + i);
+            auto lo = mix(_mm512_unpacklo_epi8(p, q)), hi = mix(_mm512_unpackhi_epi8(p, q));
+            _mm512_storeu_si512(d + i, _mm512_packus_epi16(lo, hi));
+        }
+#elif defined(__wasm_simd128__)
+        auto mix = [&](int j) {
+            auto p = wasm_u16x8_load8x8(a + j), q = wasm_u16x8_load8x8(a + c + j);
+            auto top = wasm_i16x8_add(wasm_i16x8_shl(p, 5),
+                                       wasm_i16x8_mul(wasm_i16x8_sub(q, p), wasm_i16x8_splat(fx)));
+            return wasm_u16x8_shr(wasm_i16x8_add(top, wasm_i16x8_splat(16)), 5);
+        };
+        for (; i + 16 <= n; i += 16)
+            wasm_v128_store(d + i, wasm_u8x16_narrow_i16x8(mix(i), mix(i + 8)));
+#elif defined(__ARM_NEON)
+        const uint8x8_t vx = vdup_n_u8(uint8_t(fx)), vix = vdup_n_u8(uint8_t(32 - fx));
+#if defined(__aarch64__)
+        const uint8x16_t vx16 = vdupq_n_u8(uint8_t(fx)), vix16 = vdupq_n_u8(uint8_t(32 - fx));
+        for (; i + 16 <= n; i += 16) {
+            uint8x16_t p = vld1q_u8(a + i), q = vld1q_u8(a + c + i);
+            uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(p), vix), vget_low_u8(q), vx);
+            uint16x8_t hi = vmlal_high_u8(vmull_high_u8(p, vix16), q, vx16);
+            vst1q_u8(d + i, vcombine_u8(vrshrn_n_u16(lo, 5), vrshrn_n_u16(hi, 5)));
+        }
+#endif
+        for (; i + 8 <= n; i += 8) {
+            uint16x8_t t = vmlal_u8(vmull_u8(vld1_u8(a + i), vix), vld1_u8(a + c + i), vx);
+            vst1_u8(d + i, vrshrn_n_u16(t, 5));
+        }
+#endif
+    }
 #if defined(__AVX512BW__)
     const auto wx = _mm512_set1_epi16((fx << 8) + 32 - fx);
     const auto wy = _mm512_set1_epi16(fy * 1024);
@@ -75,17 +120,28 @@ inline void blend(const uint8_t* a, const uint8_t* b, uint8_t* d, int n, int c, 
         _mm_storel_epi64((__m128i*)(d + i), _mm_packus_epi16(out, out));
     }
 #elif defined(__ARM_NEON)
+    const uint8x8_t vx = vdup_n_u8(uint8_t(fx)), vix = vdup_n_u8(uint8_t(32 - fx));
+    const int16x8_t vwy = vdupq_n_s16(int16_t(fy << 10));
+#if defined(__aarch64__)
+    const uint8x16_t vx16 = vdupq_n_u8(uint8_t(fx)), vix16 = vdupq_n_u8(uint8_t(32 - fx));
+    for (; i + 16 <= n; i += 16) {
+        uint8x16_t pa = vld1q_u8(a + i), qa = vld1q_u8(a + c + i);
+        uint8x16_t pb = vld1q_u8(b + i), qb = vld1q_u8(b + c + i);
+        int16x8_t tlo = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(vget_low_u8(pa), vix), vget_low_u8(qa), vx));
+        int16x8_t blo = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(vget_low_u8(pb), vix), vget_low_u8(qb), vx));
+        int16x8_t vlo = vaddq_s16(tlo, vqdmulhq_s16(vsubq_s16(blo, tlo), vwy));
+        int16x8_t thi = vreinterpretq_s16_u16(vmlal_high_u8(vmull_high_u8(pa, vix16), qa, vx16));
+        int16x8_t bhi = vreinterpretq_s16_u16(vmlal_high_u8(vmull_high_u8(pb, vix16), qb, vx16));
+        int16x8_t vhi = vaddq_s16(thi, vqdmulhq_s16(vsubq_s16(bhi, thi), vwy));
+        vst1q_u8(d + i, vcombine_u8(vrshrn_n_u16(vreinterpretq_u16_s16(vlo), 5),
+                                    vrshrn_n_u16(vreinterpretq_u16_s16(vhi), 5)));
+    }
+#endif
     for (; i + 8 <= n; i += 8) {
-        auto row = [&](const uint8_t* p) {
-            return vmlal_u8(vmull_u8(vld1_u8(p + i), vdup_n_u8(32 - fx)), vld1_u8(p + i + c),
-                            vdup_n_u8(fx));
-        };
-        auto t = row(a), u = row(b);
-        auto vert = [&](uint16x4_t x, uint16x4_t y) {
-            return vrshrn_n_u32(vmlal_n_u16(vmull_n_u16(x, 32 - fy), y, fy), 10);
-        };
-        vst1_u8(d + i, vmovn_u16(vcombine_u16(vert(vget_low_u16(t), vget_low_u16(u)),
-                                              vert(vget_high_u16(t), vget_high_u16(u)))));
+        int16x8_t t = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(vld1_u8(a + i), vix), vld1_u8(a + i + c), vx));
+        int16x8_t u = vreinterpretq_s16_u16(vmlal_u8(vmull_u8(vld1_u8(b + i), vix), vld1_u8(b + i + c), vx));
+        int16x8_t v = vaddq_s16(t, vqdmulhq_s16(vsubq_s16(u, t), vwy));
+        vst1_u8(d + i, vrshrn_n_u16(vreinterpretq_u16_s16(v), 5));
     }
 #elif defined(__wasm_simd128__)
     for (; i + 8 <= n; i += 8) {

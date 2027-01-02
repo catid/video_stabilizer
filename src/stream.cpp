@@ -107,6 +107,9 @@ bool Stream::push(Frame f, Output& out, std::optional<double> stamp, Estimate es
         (stamp && (!std::isfinite(*stamp) || (last && *stamp <= *last))))
         VSTAB_INVALID(std::invalid_argument("Invalid frame, crop or timestamp"));
     if (!index) {
+        // Separate allocations still share one address space on ILP32.
+        if (bytes(f) > SIZE_MAX / (size_t(p.lag) + 1))
+            VSTAB_INVALID(std::length_error("Frame ring exceeds address space"));
         smoother.reset(.5 * f.width, c);
         ring.resize(size_t(p.lag) + 1);
         for (auto& s : ring)

@@ -1,6 +1,6 @@
 # Integrating vstab
 
-[Quick start](../README.md) · [API declarations](../vstab.hpp) · [Performance and quality](../BENCHMARKS.md)
+[Quick Start](../README.md#quick-start) · [API declarations](../vstab.hpp) · [Performance and quality](../BENCHMARKS.md)
 
 ## Frames and output lifetime
 
@@ -12,10 +12,10 @@ vstab::Frame frame{y, width, height, yPitch, vstab::Format::NV12, uv, uvPitch};
 
 The interleaved U and V samples are centered on 2×2 luma blocks. The other supported formats are `Gray8`, `BGR24`, `BGRA32` and `RGBA32`.
 
-- Width must be 32–32766 and height 14–32766. Both must exceed twice `crop_pixels`. The default 32 px per edge takes 1280×720 to 1216×656.
+- Width must be 32–32766 and height 14–32766. Both must exceed twice `crop_pixels`. NV12 requires even width, height and crop. The default 32 px per edge takes 1280×720 to 1216×656.
 - The first ten pushes buffer context by default. A successful `push` or `flush` emits an image even when `out.valid` is false, as on frame zero or after a tracking loss. `out.index` gives the source index.
 - Supply strictly increasing finite timestamps if using them. Drain with `flush` and call `reset` before the next sequence.
-- Consume each borrowed image before another stream call. The stream copies input into a ring. After warm-up, `storageBytes()` reports owned heap capacity.
+- Consume or copy each borrowed image before the next `push`, `flush` or `reset`. The stream copies input into a ring. After warm-up, `storageBytes()` reports owned heap capacity.
 - To render directly, pass disjoint source and destination buffers to `vstab::warp`. Choose `Filter::Bilinear` or `Filter::Lanczos2`.
 
 ## Tracking and smoothing
@@ -28,7 +28,7 @@ For pair relaxation, use `SmootherMode::Default` with zero sigma. A positive sig
 
 ## CPU builds
 
-The default C++17 build creates `vstab_core` and `vstab`. Leave `BUILD_TESTING` enabled to run the seven regression suites with `ctest --output-on-failure` from the build directory. All of the following options default to `OFF`.
+The default C++17 build creates `vstab_core`, `vstab` and the `stabilize_pipe` executable. Leave `BUILD_TESTING` enabled to run the regression suites with `ctest --output-on-failure` from the build directory. All of the following options default to `OFF`.
 
 | Option | Purpose |
 |---|---|
@@ -94,6 +94,7 @@ node -e 'const m=new WebAssembly.Module(require("fs").readFileSync("../test-core
 
 `testCore()` returns zero on success. Both build scripts use `../deps/sys/usr` by default. Set `SYS` to use a different sysroot. Run `bash web/build.sh` to rebuild the demo. The regular module and the demo module have zero imports. For stage timings, set `PROFILE=1` for both `bench/wasm.sh` and `node bench/wasm.mjs`. The instrumented benchmark imports `env.now`, a microsecond clock.
 
-- `setup(w, h, format, robust)` returns the input offset. Use 0 for Gray8, 1 for BGR24, 2 for BGRA32, 3 for RGBA32 or 4 for NV12. Pack each plane tightly and put Y before UV for NV12. Pass 1 for robust smoothing.
+- `setup(w, h, format, robust)` accepts 66–8192 pixels per axis and returns the input offset, or zero for invalid dimensions or format. Use 0 for Gray8, 1 for BGR24, 2 for BGRA32, 3 for RGBA32 or 4 for NV12. Pack each plane tightly. NV12 requires even dimensions and Y followed by UV. Pass 1 for robust smoothing.
+- The browser module also exports `setupRGBA(w, h, robust, crop)`. Choose a crop from 16 to 48 pixels per edge. Both dimensions must exceed twice the crop.
 - `step(0)` pushes and `step(1)` flushes. Return values 0, 1 and 2 mean no frame, output without valid motion and output with valid motion.
 - `output()` returns the cropped image offset. `params()` points to eight doubles giving the measurement and correction in `A, B, TX, TY` order. Refresh typed-array views after calls that may grow memory.

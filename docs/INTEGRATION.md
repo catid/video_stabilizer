@@ -11,6 +11,10 @@ PKG_CONFIG_PATH=/tmp/vstab/lib/pkgconfig pkg-config --cflags --libs vstab
 
 Configure the consumer with `-DCMAKE_PREFIX_PATH=/tmp/vstab`. Use `find_package(vstab CONFIG REQUIRED)` and `target_link_libraries(app PRIVATE vstab::vstab)`. Omit the shared option for an archive. C99 applications include `<vstab.h>` and use `vstab_create`, `vstab_step` and `vstab_destroy` on packed frames.
 
+The install includes `bin/stabilize_pipe`. On Linux and macOS a shared build locates its library relative to the executable. Keep the installed directory layout when moving the prefix.
+
+The pipe reads packed NV12 from standard input and writes cropped NV12 to standard output. It defaults to 1280×720. For other sizes, pass width and height as two even integers from 66 to 32766. A partial input frame causes the pipe to exit with an error.
+
 ## How do I drain a C99 stream?
 
 The [C99 interface](../vstab.h) accepts fixed dimensions of 66–8192 pixels per axis. NV12 requires even dimensions and tightly packed Y followed by UV. Use one caller per stream. Check `vstab_create` for a null result.
@@ -101,7 +105,7 @@ with vstab.Stream(1280, 720, vstab.NV12) as stream:
         consume(result.pixels)
 ```
 
-Build `vstab.wasm` using the [WASM instructions](usage.md#freestanding-webassembly). Serve it with `bindings/wasm/vstab.mjs`. Each stream creates a separate module instance.
+Serve the [bundled module](../web/vstab.wasm) or a [local build](usage.md#freestanding-webassembly) alongside `bindings/wasm/vstab.mjs`. Each stream creates a separate module instance and copies each output into its own `Uint8Array`. Pass one tightly packed `Uint8Array` or `Uint8ClampedArray` per frame.
 
 ```js
 import {createStream, Format} from './vstab.mjs';

@@ -15,7 +15,39 @@ constexpr int lanes = 8;
 #else
 constexpr int lanes = 4;
 #endif
+#if defined(_MSC_VER) && !defined(__clang__)
+// MSVC has no GNU vector extensions. Keep the batch layout used by
+// the memcpy transposes and let the compiler vectorize the arithmetic.
+template <int N> struct Batch {
+    float data[N];
+    float& operator[](int i) { return data[i]; }
+    float operator[](int i) const { return data[i]; }
+    friend Batch operator+(Batch a, Batch b) {
+        for (int i = 0; i < N; ++i) a[i] += b[i];
+        return a;
+    }
+    friend Batch operator-(Batch a, Batch b) {
+        for (int i = 0; i < N; ++i) a[i] -= b[i];
+        return a;
+    }
+    friend Batch operator-(Batch a) {
+        for (float& x : a.data) x = -x;
+        return a;
+    }
+    friend Batch operator*(Batch a, Batch b) {
+        for (int i = 0; i < N; ++i) a[i] *= b[i];
+        return a;
+    }
+    friend Batch operator*(Batch a, float b) {
+        for (float& x : a.data) x *= b;
+        return a;
+    }
+    friend Batch operator*(float a, Batch b) { return b * a; }
+};
+using Vec = Batch<lanes>;
+#else
 using Vec = float __attribute__((vector_size(lanes * 4)));
+#endif
 struct Z {
     Vec r, i;
 };
@@ -69,7 +101,11 @@ struct FFT {
     template <int F>
 #if defined(__AVX2__) && !defined(__AVX512F__)
     // Keep the radix constants local to their stage on 16-register ISAs.
+#ifdef _MSC_VER
+    __declspec(noinline)
+#else
     __attribute__((noinline))
+#endif
 #endif
     void
     stage(Stage st) {
@@ -148,9 +184,9 @@ struct Phase::Plan {
     float gauss[4]{};
     Plan(int W, int H)
         : w(optimal(W)), h(optimal(H)), pitch((w / 2 + lanes) / lanes * lanes), rows(w), cols(h, 7),
-          tmp(w * h), res(w * ((h + 7) / 8 * 8)), local(w * h),
-          mid(2 * pitch * ((h + 2 * lanes - 1) / (2 * lanes))),
-          spec{std::vector<Z>(pitch / lanes * h), std::vector<Z>(pitch / lanes * h)} {
+          tmp(size_t(w) * h), res(size_t(w) * ((h + 7) / 8 * 8)), local(size_t(w) * h),
+          mid(size_t(2) * pitch * ((h + 2 * lanes - 1) / (2 * lanes))),
+          spec{std::vector<Z>(size_t(pitch) / lanes * h), std::vector<Z>(size_t(pitch) / lanes * h)} {
         double sum = 0;
         for (int i = 0; i < 4; ++i) {
             gauss[i] = std::exp(-i * i / (2 * 1.6 * 1.6));
@@ -184,7 +220,7 @@ struct Phase::Plan {
             for (int k = -3; k <= 3; ++k)
                 a[k + 3] = tmp.data() + reflect(y + k, H) * w;
             int col = 0;
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX2__) && !defined(__AVX512F__) && (!defined(_MSC_VER) || defined(__clang__))
             // Widen just eight luma samples before applying the vertical
             // filter. Widening a full 32-byte load exhausts the YMM file.
             for (; col + 8 <= W; col += 8) {
@@ -229,7 +265,11 @@ struct Phase::Plan {
     }
     // Four consecutive frequencies by four independent transforms. Keep
     // the intermediate spectrum in paired-row order through both passes.
+#if defined(_MSC_VER) && !defined(__clang__)
+    using Quad = Batch<4>;
+#else
     using Quad = float __attribute__((vector_size(16)));
+#endif
     static Quad read(const void* p) {
         Quad v;
         std::memcpy(&v, p, sizeof(v));
@@ -237,7 +277,7 @@ struct Phase::Plan {
     }
     static void write(void* p, Quad v) { std::memcpy(p, &v, sizeof(v)); }
     static void transpose(Quad& a, Quad& b, Quad& c, Quad& d) {
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 12
+#if !defined(__clang__) && (defined(_MSC_VER) || __GNUC__ < 12)
         Quad u{a[0], b[0], c[0], d[0]}, v{a[1], b[1], c[1], d[1]};
         Quad r{a[2], b[2], c[2], d[2]}, s{a[3], b[3], c[3], d[3]};
         a = u;
@@ -370,7 +410,7 @@ struct Phase::Plan {
                     int k = cols.perm[i];
                     const Z& a = curr[k];
                     const Z& b = prev[k];
-                    // Keep the conjugate product in the original FMA order.
+                    // Multiply by the conjugate before the inverse transform.
                     d[i] = {a.r * b.r + a.i * b.i, -(a.i * b.r - a.r * b.i)};
                 }
             } else

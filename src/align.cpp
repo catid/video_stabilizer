@@ -299,7 +299,8 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
     float a = 1 + t.A, b = t.B, tx = t.TX - .5 * t.A * g.w + .5 * t.B * g.h,
           ty = t.TY - .5 * t.B * g.w - .5 * t.A * g.h;
     int i = 0;
-#if defined(__AVX512F__)
+// These residual kernels use arithmetic on GNU vector types.
+#if defined(__AVX512F__) && (!defined(_MSC_VER) || defined(__clang__))
     if constexpr (!Lanczos) {
         for (; i + 16 <= n; i += 16) {
             auto x = _mm512_loadu_ps(&p.x[i]), y = _mm512_loadu_ps(&p.y[i]);
@@ -331,8 +332,8 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
             auto clamp = [](float32x4_t v, int m) {
                 return vminq_f32(vdupq_n_f32(m - 1), vmaxq_f32(vdupq_n_f32(0), v));
             };
-            auto u = clamp(vfmsq_n_f32(vmulq_n_f32(x, a), y, b) + vdupq_n_f32(tx), g.w);
-            auto v = clamp(vfmaq_n_f32(vmulq_n_f32(y, a), x, b) + vdupq_n_f32(ty), g.h);
+            auto u = clamp((vmulq_n_f32(x, a) - vmulq_n_f32(y, b)) + vdupq_n_f32(tx), g.w);
+            auto v = clamp((vmulq_n_f32(y, a) + vmulq_n_f32(x, b)) + vdupq_n_f32(ty), g.h);
             auto ix = vcvtq_u32_f32(u), iy = vcvtq_u32_f32(v);
             auto dx = u - vcvtq_f32_u32(ix), dy = v - vcvtq_f32_u32(iy);
             auto index = vmlaq_n_u32(ix, iy, g.w);
@@ -347,11 +348,11 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
                 }
                 auto l = vcvtq_f32_u32(vandq_u32(q, vdupq_n_u32(255)));
                 auto r = vcvtq_f32_u32(vandq_u32(vshrq_n_u32(q, 8), vdupq_n_u32(255)));
-                return vfmaq_f32(l, r - l, dx);
+                return l + (r - l) * dx;
             };
             auto low = vcltq_u32(iy, vdupq_n_u32(g.h - 1));
             auto top = row(index), bot = row(index + vandq_u32(low, vdupq_n_u32(g.w)));
-            vst1q_f32(out + i, vld1q_f32(&p.key[i]) - vfmaq_f32(top, bot - top, dy));
+            vst1q_f32(out + i, vld1q_f32(&p.key[i]) - (top + (bot - top) * dy));
         };
         for (; i + 8 <= n; i += 8) {
             group(i);
@@ -403,7 +404,7 @@ void residuals(Gray g, const Points& p, int n, SimilarityTransform t, float* __r
         }
     }
 #endif
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (!defined(_MSC_VER) || defined(__clang__))
     if constexpr (!Lanczos) {
         if (int64_t(g.w) * g.h < INT32_MAX)
             for (; i + 8 <= n; i += 8) {
@@ -625,6 +626,19 @@ bool Aligner::align(Frame f, SimilarityTransform& out, const VideoAlignerParams&
     if (!f.valid() || int64_t(f.width) * f.height > INT32_MAX / 2 || f.width < 32 || f.height < 14 ||
         !ValidVideoAlignerParams(p) || (state && state->format != f.format))
         return false;
+    if constexpr (sizeof(size_t) == 4) {
+        // Even before FFT padding, phase needs three real planes plus
+        // three half spectra. Reject impossible layouts before allocating
+        // the pyramid (large minimum dimensions can disable decimation).
+        int w = f.width, h = f.height;
+        for (int i = 0; i < 2 && w / 2 >= std::max(p.pyramid_min_width, 32) &&
+                        h / 2 >= std::max(p.pyramid_min_height, 14); ++i) {
+            w /= 2;
+            h /= 2;
+        }
+        if (uint64_t(w) * h * 6 * sizeof(float) + 2ULL * f.width * f.height > SIZE_MAX)
+            return false;
+    }
     if (!state || state->levels[0].w != f.width || state->levels[0].h != f.height ||
         p.pyramid_min_width != state->minW || p.pyramid_min_height != state->minH)
         state = std::make_unique<State>(f, p);

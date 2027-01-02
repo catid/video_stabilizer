@@ -16,6 +16,23 @@ assert(bytes.length <= 160 * 1024);
 const module = new WebAssembly.Module(bytes);
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 assert.equal(new WebAssembly.Instance(module).exports.testCore(), 0);
+assert.match(read('index.html').toString(), /Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'/);
+const core = new WebAssembly.Instance(module).exports;
+for (const crop of [32, 16, 48]) {
+  const ptr = core.setupRGBA(320, 180, 1, crop);
+  assert(ptr);
+  let buffer;
+  for (let n = 0; n < 96; n++) {
+    const rgba = new Uint8Array(core.memory.buffer, ptr, 320 * 180 * 4);
+    for (let i = 0; i < rgba.length; ++i) rgba[i] = ((i + n * 4) * 113) ^ (i >> 8);
+    assert.equal(!!core.step(0), n >= 10);
+    if (n === 15) buffer = core.memory.buffer;
+    if (n >= 16) assert.equal(core.memory.buffer, buffer);
+  }
+  for (let i = 0; i < 10; i++) assert(core.step(1));
+  assert.equal(core.step(1), 0);
+  assert.equal(core.memory.buffer, buffer);
+}
 const sample = read('sample_shaky.mp4');
 assert(sample.length <= 1800000 && sample.indexOf('moov') >= 0 && sample.indexOf('moov') < sample.indexOf('mdat'));
 console.log({ wasm: bytes.length, imports: 0, testCore: 0, sample: sample.length });

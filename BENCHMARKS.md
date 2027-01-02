@@ -1,30 +1,30 @@
 # Video stabilization benchmarks
 
-At **4K NV12**, one Zen 5 thread processed **158 FPS** and one Grace thread processed **84 FPS**. The CUDA pipeline processed **3,125 FPS** with device-resident frames and **1,309 FPS** including transfers in both directions.
+On synthetic **4K NV12** video, one Zen 5 AVX-512 thread processed **170 FPS** and one Grace NEON thread processed **98 FPS**. CUDA reached **3,125 FPS** with device-resident frames and **1,309 FPS** including the PCIe round trip.
 
 ## Throughput
 
 ![Synthetic frame rates with a 60 FPS reference](docs/charts/vstab_throughput_by_arch.png)
 
-Each cell shows **NV12 / BGR24** in FPS, rounded from the median of three runs. A dash marks an unmeasured size. [All 120 timed samples](results/throughput.csv) include the full frame count per stream.
+Each cell shows **NV12 / BGR24** in FPS, rounded from the median of three runs. The [120 timed samples](results/throughput.csv) cover 40 configurations. A dash marks an unmeasured size.
 
 | Backend | 1280×720 | 1920×1080 | 3840×2160 |
 |---|---:|---:|---:|
-| Zen 5 · AVX-512 | 1,761 / 1,426 | 819 / 578 | 158 / 120 |
-| Zen 5 · AVX2 | 1,412 / 1,125 | 647 / 472 | 132 / 102 |
-| Grace · NEON | 755 / 514 | 349 / 240 | 84 / 58 |
-| Grace · NEON, 4 streams | 2,011 / 1,410 | 907 / 625 | 198 / 144 |
-| WebAssembly · SIMD128 | 754 / 565 | 352 / 253 | — |
+| Zen 5 · AVX-512 | 2,023 / 1,568 | 898 / 613 | 170 / 128 |
+| Zen 5 · AVX2 | 1,495 / 1,158 | 692 / 492 | 136 / 105 |
+| Grace · NEON | 881 / 669 | 411 / 317 | 98 / 75 |
+| Grace · NEON, 4 streams | 2,323 / 1,782 | 1,032 / 789 | 218 / 176 |
+| WebAssembly · SIMD128 on Node V8 | 813 / 630 | 370 / 279 | — |
 | CUDA · device resident | 6,928 / 7,128 | 5,912 / 6,215 | 3,125 / 2,988 |
 | CUDA · PCIe round trip | 4,468 / 3,835 | 3,301 / 2,511 | 1,309 / 836 |
 
-The CPU and WebAssembly rows use one thread except for the explicit four-stream run. On Grace, **four independent workers shared three physical cores**. They processed 480 frames over a common wall-clock interval, reaching 2.34×–2.74× the single-stream rate. The reciprocal of aggregate FPS describes throughput. It does not measure individual stream latency.
+CPU and WebAssembly use one thread except for the four-stream Grace run. On Grace, **four workers shared three cores** and processed 480 frames over one timed interval. Their combined throughput was **2.23×–2.66×** the single-stream rate across the six format and size combinations. Aggregate FPS does not measure individual stream latency.
 
-All runs use `RobustLinear`, 10 frames of lookahead and a 32 px crop on every edge. Timings exclude video codecs. Each synthetic driver warms up with 16 frames. The synthetic motion patterns and memory layouts differ, so these rates describe the specific pipelines below.
+Each driver warms up with 16 frames and excludes codecs from the timer. The runs use `RobustLinear`, ten frames of lookahead and a 32 px crop per edge. The input layouts and timed work differ by backend.
 
-- **Native CPU** uses GCC 13.3, Release with profiling, and 120 pushes per stream. [The workload](bench/cpu.cpp) shifts a pitched pseudorandom image in two-pixel steps. A Ryzen Threadripper 9980X ran both x86 builds. NVIDIA Grace ran the ARMv8.0-A NEON build.
-- **WebAssembly** runs the same shift pattern on packed input, timing 120 `step(0)` calls in Node 24.8.0 on the 9980X. Copying input into linear memory is outside the timer. The [measurement record](results/wasm_module.csv) identifies the exact module by size and digest. See [WebAssembly builds](#webassembly) for sizes and exports.
-- **Opt-in CUDA** uses CUDA 13.5 on one idle RTX PRO 6000 Blackwell Max-Q GPU. [The driver](bench/gpu.cpp) alternates two images shifted by two pixels and times 240 pushes with CUDA events on one stream. The PCIe path includes pinned host input, upload, processing and cropped output download. The resident path times device work. Motion and pixel checks run outside the timers.
+- **Native CPU** times 120 pushes per stream. [The driver](bench/cpu.cpp) shifts a pitched pseudorandom image in two-pixel steps and records stage timings.
+- **WebAssembly** uses the same shift pattern on packed input. Node 24.8.0 times 120 `step(0)` calls, excluding the copy into linear memory. The [timing harness](#webassembly) runs on V8.
+- **CUDA** times 240 pushes with CUDA events on one Blackwell GPU stream. [The driver](bench/gpu.cpp) alternates two images offset by two pixels. The resident path times device work. The PCIe path adds an upload from pinned host memory and a download of the cropped output. Motion and pixel checks run outside the timers.
 
 ## CPU stages
 
@@ -41,11 +41,13 @@ The [demo](docs/demo/example_side_by_side.mp4) uses a continuous drone shot from
 | Metric | Original | Stabilized | Change |
 |---|---:|---:|---:|
 | KLT residual RMS | 14.71 px | 3.03 px | −79.4% |
-| Translation jerk RMS | 36.70 px/frame³ | 3.42 px/frame³ | −90.7% |
+| Translation jerk RMS | 36.70 px/frame³ | 3.41 px/frame³ | −90.7% |
 
-One Zen 5 AVX-512 thread processed **720 FPS** on this NV12 input. This is the median of three replays timing `push` and `flush`, including startup and excluding decoding and I/O. All **198 frames** were emitted in order. **Zero frames** exposed unsupported borders. The geometric check maps the cropped corners of both luma and chroma planes back into the source, allowing 1e−9 px of rounding error.
+One Zen 5 AVX-512 thread processed the NV12 clip at **785 FPS**. The median was **1274.296 µs/frame** across three replays (1273.011, 1274.296 and 1277.175 µs/frame). We timed `push` and `flush` from startup through draining, excluding decoding and I/O.
 
-The stabilizer reported 20 tracking misses during the fade to black. The independent KLT check found **175 of 197** frame pairs usable in both views. The shaded region shows the missing pairs. A source fade can produce dark pixels inside a fully supported crop.
+The stream emitted **all 198 frames in order**. **Zero frames** exposed a border. The border check maps the cropped corners of both luma and chroma planes back into the source, allowing 1e−9 px of rounding error.
+
+The stabilizer reported 20 tracking misses during the fade to black. Independent KLT tracking yielded **175 of 197** usable frame pairs across both views. The shaded region marks the missing pairs. The crop check covers every frame, including the fade.
 
 ### How motion is measured
 
@@ -68,16 +70,18 @@ VSTAB_FORMAT=nv12 bash bench/replay.sh build/replay build/sample 1
 
 ### Reproduce the clip scores
 
-Use the prepared 720p30 input identified by SHA-256 in the clip CSV. The input includes simulated vibration and differs from the unmodified Wikimedia download. The repository includes the comparison encodes and a [165-frame 854×480 browser sample](web/LICENSE_SAMPLE.txt). The 198-frame benchmark input must be supplied separately. First run the [native CPU recipe](#native-cpu) for AVX-512. Link the [pipe example](examples/stabilize_pipe.cpp) against the same optimized library as replay. Different compiler targets can change some interpolated pixels and the resulting KLT scores. Only the independent scoring script needs FFmpeg with ffprobe, NumPy and the Python `cv2` module. The measurements used FFmpeg 6.1.1, NumPy 2.2.2 and `cv2` 4.12.
+The full 198-frame input with simulated vibration must be supplied separately. Verify its SHA-256 against the [clip record](results/stability_clips.csv). The [854×480 browser sample](web/LICENSE_SAMPLE.txt) contains 165 frames and serves as a smoke test.
+
+Run the [native CPU recipe](#native-cpu) for AVX-512 first. Build `stabilize_pipe` in the same directory as `replay` so both use the same compiler flags. The scoring script requires FFmpeg, ffprobe, NumPy and the Python `cv2` module.
 
 ```sh
-c++ -std=c++17 -O3 -I. examples/stabilize_pipe.cpp build-avx512/libvstab_core.a -o build-avx512/stabilize_pipe
-taskset -c 20 python3 -B bench/scripts/score_clips.py shaky_drone_720p.mp4 build-avx512/replay build-avx512/stabilize_pipe results
+cmake --build build-avx512 --target stabilize_pipe
+taskset -c 20 python3 -B bench/scripts/score_clips.py shaky_drone_720p.mp4 build-avx512/replay build-avx512/stabilize_pipe samples/scores
 ```
 
 ## Reproduce the timings
 
-Run each block from the source root on compatible hardware. Use a quiet CPU set for each process. The examples use Linux CPU IDs from the measurements. Collect the output files together under `samples/`. Use the same compiler flags and reserve the corresponding cores when repeating a run.
+Run each block from the source root on compatible hardware. Adjust the example Linux CPU IDs to select idle cores on each host. Collect the output files under `samples/`.
 
 ### Native CPU
 
@@ -108,18 +112,19 @@ done
 
 ### WebAssembly
 
-The timing harness and [browser demo](https://purrfec.com/vstab/) use separate modules. The demo exports `setupRGBA` for adjustable cropping and `testCore` for the embedded regression check. All four artifacts below have zero imports.
+The [timing harness](results/wasm_module.csv) supplies the Node throughput results. The [browser demo](web/vstab.wasm) also exports `setupRGBA` for adjustable cropping and `testCore` for its embedded regression check.
 
-| Module | Source of byte count | Bytes | KiB |
-| --- | --- | ---: | ---: |
-| Timing harness | [Measured artifact](results/wasm_module.csv) | 123,576 | 120.7 |
-| Timing harness | Local build with `bench/wasm.sh` | 126,376 | 123.4 |
-| Browser demo | [Bundled module](web/vstab.wasm) | 132,097 | 129.0 |
-| Browser demo | Local build with `web/build.sh` | 134,897 | 131.7 |
+| Module | Build script | Bytes | KiB | Imports |
+|---|---|---:|---:|---:|
+| Timing harness | `bench/wasm.sh` | 127,058 | 124.1 | 0 |
+| Browser demo | `web/build.sh` | 137,330 | 134.1 | 0 |
 
-The local builds used Ubuntu Clang and LLD 20.1.8, WASI libc from the Ubuntu 24.04 packages and the LLVM 18 libc++ headers and compiler runtime. The recorded FPS applies to the module identified in the measurement CSV. Compare SHA-256 digests when reproducing the timings.
+Both modules build locally with Ubuntu Clang and LLD 20.1.8, WASI libc, and LLVM 18 libc++ and compiler-rt. The local builds match the recorded harness and bundled demo by size and SHA-256.
 
-[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver selects robust smoothing with `setup` argument 1 and restricts the run to the two measured sizes.
+- Timing harness `53ebce101afda552a41ec734f44bcd1d1323ffe53110096f1126eb6a0af009e3`
+- Browser demo `78fcd74ab595186cbb74b822f1d6297d81b940d6c8c9cc9ad30da1755999a758`
+
+[Prepare the WASI sysroot](docs/usage.md#freestanding-webassembly). The temporary Node driver passes `1` as the fourth argument to `setup` for robust smoothing and runs only the two measured sizes.
 
 ```sh
 mkdir -p samples
@@ -148,7 +153,7 @@ for i in 1 2 3; do
 done
 ```
 
-With all six sets of samples in one folder, run `python3 -B bench/scripts/collect.py samples results/throughput.csv`. To redraw all three charts from the committed CSVs, install Matplotlib and run the following command. The published PNGs used Matplotlib 3.10.0.
+Combine the six sets of samples with `python3 -B bench/scripts/collect.py samples samples/throughput.csv`. To redraw the three charts from the CSVs in `results/`, install Matplotlib and run the following command.
 
 ```sh
 python3 -B -W error::UserWarning bench/scripts/plot_benchmarks.py

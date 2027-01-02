@@ -47,11 +47,15 @@ int main() {
             uint64_t submitted = 0;
             Image frame(128, 80, fmt);
             vstab::Output out;
+            // Compare with the submitted binary64 value. Recomputing
+            // the quotient can retain excess precision on x87.
+            double timestamps[11];
             unsigned next = 0;
             double pull = 0;
             auto verify = [&] {
                 bool valid = next != 0 && next != 5;
-                require(out.valid == valid && out.index == next && out.timestamp == next / 50.);
+                require(next < 11 && out.valid == valid && out.index == next &&
+                        out.timestamp == timestamps[next]);
                 // The reset acts at emission of frame five, not its arrival.
                 pull = smooth || !valid ? 0 : pull + (next < 5 ? 4 : -12);
                 // The final raw pan reaches 49.1412 px, above min_disp.
@@ -64,7 +68,8 @@ int main() {
             };
             for (unsigned i = 0; i < 11; ++i) {
                 frame.fill(uint8_t(i + 1), uint8_t(100 + i));
-                bool ready = pan.push(frame.frame(), out, i / 50., panEst, &submitted);
+                timestamps[i] = i / 50.;
+                bool ready = pan.push(frame.frame(), out, timestamps[i], panEst, &submitted);
                 frame.fill(0, 0);
                 require(ready == (i >= 3) && pan.pending() <= 3);
                 if (ready)

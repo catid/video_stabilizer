@@ -2,6 +2,7 @@
 // emits that exact frame, including the first frame with no motion estimate.
 let wasm, input, config, previous, loading;
 let pending = [];
+let rgba, rendered;
 const identity = [1, 0, 0, 0];
 
 async function load() {
@@ -20,8 +21,9 @@ function reset(options) {
   const { width, height, robust, crop } = options;
   pending = [];
   config = null;
+  rgba = rendered = null;
   input = 0;
-  input = wasm.setupRGBA(width, height, robust, crop);
+  input = wasm.setupRGBA(width, height, robust, crop) >>> 0;
   if (!input) throw Error('This video is too small for the selected crop.');
   config = options;
   previous = identity;
@@ -51,7 +53,10 @@ function processFrame({ pixels, time, spare }) {
   if (!input || !config) throw Error('Choose a valid video size and crop first.');
   if (pixels) {
     if (pixels.byteLength !== config.width * config.height * 4) throw Error('Video dimensions changed.');
-    new Uint8Array(wasm.memory.buffer, input, pixels.byteLength).set(pixels);
+    // A growing memory detaches borrowed views during warm-up.
+    if (rgba?.buffer !== wasm.memory.buffer)
+      rgba = new Uint8Array(wasm.memory.buffer, input, pixels.byteLength);
+    rgba.set(pixels);
     pending.push({ pixels, time });
   }
   const start = performance.now();
@@ -61,8 +66,10 @@ function processFrame({ pixels, time, spare }) {
   const { width, height, crop } = config;
   const length = (width - 2 * crop) * (height - 2 * crop) * 4;
   const output = spare?.length === length ? spare : new Uint8ClampedArray(length);
-  // step may grow linear memory and invalidate previously borrowed views.
-  output.set(new Uint8Array(wasm.memory.buffer, wasm.output(), length));
+  const address = wasm.output() >>> 0;
+  if (rendered?.buffer !== wasm.memory.buffer || rendered.byteOffset !== address)
+    rendered = new Uint8Array(wasm.memory.buffer, address, length);
+  output.set(rendered);
   return { ...pending.shift(), output, ms, motion: motion(), valid: status === 2 };
 }
 

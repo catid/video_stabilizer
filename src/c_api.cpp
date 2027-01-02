@@ -12,14 +12,14 @@ vstab_stream* vstab_create(int width, int height, int format) {
         format < VSTAB_GRAY8 || format > VSTAB_NV12 ||
         (format == VSTAB_NV12 && ((width | height) & 1)))
         return nullptr;
-#if defined(__cpp_exceptions)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
         auto* s = new vstab_stream;
         s->frame = {nullptr, width, height, 0, vstab::Format(format)};
         s->frame.pitch = width * s->frame.channels();
         return s;
-#if defined(__cpp_exceptions)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         return nullptr;
     }
@@ -44,7 +44,7 @@ int vstab_step(vstab_stream* s, const uint8_t* input, size_t bytes,
         frame.uvPitch = frame.pitch;
     }
     s->draining = !input;
-#if defined(__cpp_exceptions)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
 #endif
         vstab::Output result;
@@ -58,7 +58,7 @@ int vstab_step(vstab_stream* s, const uint8_t* input, size_t bytes,
             *motion++ = t.TY;
         }
         return result.valid ? 2 : 1;
-#if defined(__cpp_exceptions)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         return -1;
     }

@@ -72,6 +72,16 @@ static void testWarp(vstab::Frame in) {
             out += step;
         }
     };
+    // Exercise the one-row Q5 path, its tail and the full-pixel copy.
+    for (double dx : {0., -.03125, .5, .96875}) {
+        SimilarityTransform t{0, 0, dx, 0};
+        check(warp(in, dst, t, c));
+        verify(t, in.width, in.height, c, in.channels(), in.data, dst.data, pitch);
+        if (in.format == Format::NV12) {
+            t.TX *= .5;
+            verify(t, in.width / 2, in.height / 2, c / 2, 2, in.uv, dst.uv, uvPitch);
+        }
+    }
     for (double k : {0., .0009, -.002, .008, -.03125, .029, -.0048828125, .00634765625}) {
         SimilarityTransform t{.3 * k, k, 3.015625, -4.015625};
         for (auto filter : {Filter::Bilinear, Filter::Lanczos2}) {
